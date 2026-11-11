@@ -5,7 +5,7 @@ Real-time collaboration for the Unity 6 Editor. **Milestone 1** delivers presenc
 - Teammates appear in your Scene view as colored camera gizmos with name tags (only when you're in the same saved scene).
 - **Window ▸ CoSync** shows who is online and which scene they're in. Use **Jump** to move to someone's view, or **Follow** to stay glued to their camera (orbit or scroll to stop).
 - Team chat.
-- **Alt+G** over the Scene view drops a ping marker that everyone in that scene sees for 5 seconds.
+- **Shift+G** over the Scene view drops a ping marker that everyone in that scene sees for 5 seconds. You can rebind it under Edit ▸ Shortcuts ▸ CoSync.
 
 Scene, asset and script sync arrive in milestones 2–3.
 

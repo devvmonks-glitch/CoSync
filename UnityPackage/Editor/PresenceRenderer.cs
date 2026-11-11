@@ -1,13 +1,14 @@
 using System.Collections.Generic;
 using CoSync.Protocol;
 using UnityEditor;
+using UnityEditor.ShortcutManagement;
 using UnityEngine;
 
 namespace CoSync.Editor
 {
     /// <summary>
     /// Draws teammates in the Scene view as colored camera gizmos with name tags, draws pings,
-    /// and drives Follow / Jump. Alt+G over the Scene view drops a ping.
+    /// and drives Follow / Jump. Shift+G over the Scene view drops a ping.
     /// </summary>
     [InitializeOnLoad]
     internal static class PresenceRenderer
@@ -32,6 +33,9 @@ namespace CoSync.Editor
         static double lastUpdate;
         static int followAppliedVersion = -1;
         static GUIStyle tagStyle;
+        static bool pingRequested;
+        static Vector2 lastMousePosition;
+        static SceneView lastMouseView;
 
         // Camera gizmo in local space: lens frame in front, body box behind. Scaled to a constant screen size.
         static readonly Vector3 Apex = new Vector3(0f, 0f, -0.05f);
@@ -113,12 +117,20 @@ namespace CoSync.Editor
             {
                 FollowUserId = 0;
                 view.ShowNotification(new GUIContent("Stopped following"), 1.0);
+                CoSyncClient.NotifyChanged();
             }
 
-            if (e.type == EventType.KeyDown && e.keyCode == KeyCode.G && e.alt && !e.control && !e.shift)
+            if (e.type == EventType.MouseMove || e.type == EventType.MouseDrag)
             {
-                DropPing(view, e.mousePosition);
-                e.Use();
+                lastMousePosition = e.mousePosition;
+                lastMouseView = view;
+            }
+
+            // The shortcut fires outside GUI code; place the ping during the next Layout pass of the view under the mouse.
+            if (pingRequested && e.type == EventType.Layout && view == (lastMouseView != null ? lastMouseView : SceneView.lastActiveSceneView))
+            {
+                pingRequested = false;
+                DropPing(view, view == lastMouseView ? lastMousePosition : view.position.size * 0.5f);
             }
 
             if (e.type != EventType.Repaint) return;
@@ -137,6 +149,15 @@ namespace CoSync.Editor
             {
                 if (ping.SceneGuid == scene) DrawPing(view, ping, (float)(now - ping.StartTime));
             }
+        }
+
+        // Shift+G by default; rebind under Edit > Shortcuts > CoSync. (Alt+letter would open Unity's menus on Windows.)
+        [Shortcut("CoSync/Drop Ping", typeof(SceneView), KeyCode.G, ShortcutModifiers.Shift)]
+        static void DropPingShortcut()
+        {
+            pingRequested = true;
+            var view = lastMouseView != null ? lastMouseView : SceneView.lastActiveSceneView;
+            if (view != null) view.Repaint();
         }
 
         static bool IsNavigationInput(Event e)

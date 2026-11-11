@@ -29,6 +29,9 @@ namespace CoSync.Editor
             var window = GetWindow<CoSyncWindow>();
             window.titleContent = new GUIContent("CoSync");
             window.minSize = new Vector2(280, 320);
+            // A brand-new floating window can open collapsed to its title bar; give it a usable size.
+            if (window.position.height < window.minSize.y)
+                window.position = new Rect(window.position.x, Mathf.Max(window.position.y, 80f), 380f, 520f);
         }
 
         void CreateGUI()
@@ -94,7 +97,7 @@ namespace CoSync.Editor
             inputRow.Add(new Button(SendChat) { text = "Send" });
             root.Add(inputRow);
 
-            var hint = new Label("Tip: Alt+G in the Scene view drops a ping.");
+            var hint = new Label("Tip: Shift+G in the Scene view drops a ping.");
             hint.style.color = Muted;
             hint.style.fontSize = 10;
             hint.style.marginTop = 2;
