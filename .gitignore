@@ -1,0 +1,9 @@
+bin/
+obj/
+*.user
+.vs/
+.idea/
+
+# Server data (users.json holds token hashes) and Tailscale secrets
+Server/data/
+docker/.env

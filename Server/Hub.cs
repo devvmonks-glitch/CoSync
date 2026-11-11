@@ -1,0 +1,323 @@
+using System.Collections.Concurrent;
+using System.Net.WebSockets;
+using System.Threading.Channels;
+using CoSync.Protocol;
+
+namespace CoSync.Server;
+
+/// <summary>
+/// One room per server: tracks connected Editors and relays presence, chat and pings.
+/// The server stamps the sender's id/name on everything it relays, so clients can't impersonate each other.
+/// </summary>
+public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
+{
+    static readonly uint[] Palette =
+    {
+        0xE6194B, 0x3CB44B, 0x4363D8, 0xF58231, 0x911EB4,
+        0x42D4F4, 0xF032E6, 0xBFEF45, 0xFFE119, 0x469990,
+    };
+
+    const int ChatHistory = 50;
+    static readonly TimeSpan HelloTimeout = TimeSpan.FromSeconds(10);
+    const long PresenceIntervalMs = 30;
+    const long ChatIntervalMs = 250;
+    const long PingIntervalMs = 300;
+
+    readonly ConcurrentDictionary<int, Session> sessions = new();
+    readonly object gate = new(); // guards join/leave, color assignment and chat history
+    readonly List<Chat> chatHistory = new();
+    int nextUserId;
+
+    public int SessionCount => sessions.Count;
+
+    public async Task RunSessionAsync(WebSocket ws, CancellationToken requestAborted)
+    {
+        var buffer = new byte[ProtocolInfo.MaxMessageBytes];
+
+        Hello? hello;
+        using (var helloCts = CancellationTokenSource.CreateLinkedTokenSource(requestAborted))
+        {
+            helloCts.CancelAfter(HelloTimeout);
+            try { hello = await ReceiveAsync(ws, buffer, helloCts.Token) as Hello; }
+            catch (Exception e) when (IsConnectionError(e)) { hello = null; }
+        }
+
+        if (hello == null)
+        {
+            await CloseWithErrorAsync(ws, "bad_hello", "Expected a Hello message.");
+            return;
+        }
+        if (hello.ProtocolVersion != ProtocolInfo.Version)
+        {
+            await CloseWithErrorAsync(ws, "version_mismatch",
+                $"Server speaks protocol v{ProtocolInfo.Version}, your CoSync package speaks v{hello.ProtocolVersion}. Update the package.");
+            return;
+        }
+        var name = auth.Authenticate(hello.Token);
+        if (name == null)
+        {
+            log.LogWarning("Rejected connection with an invalid token");
+            await CloseWithErrorAsync(ws, "unauthorized", "Invalid access token.");
+            return;
+        }
+
+        var session = Join(ws, name, hello.PreferredColor);
+        log.LogInformation("{Name} joined as user {UserId} ({Count} online)", name, session.UserId, sessions.Count);
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(requestAborted, session.Cts.Token);
+        var writer = WriteLoopAsync(session, linked.Token);
+        Error? closeError = null;
+        try
+        {
+            await ReadLoopAsync(session, buffer, linked.Token);
+        }
+        catch (ProtocolViolationException e)
+        {
+            log.LogWarning("{Name}: protocol violation: {Message}", name, e.Message);
+            closeError = new Error { Code = "protocol", Text = e.Message };
+        }
+        catch (InvalidDataException e)
+        {
+            log.LogWarning("{Name}: malformed message: {Message}", name, e.Message);
+            closeError = new Error { Code = "protocol", Text = e.Message };
+        }
+        catch (Exception e) when (IsConnectionError(e))
+        {
+            // Disconnected, kicked or server shutting down.
+        }
+        finally
+        {
+            Leave(session);
+            session.Outbox.Writer.TryComplete();
+            await linked.CancelAsync();
+            try { await writer; } catch (Exception e) when (IsConnectionError(e)) { }
+        }
+
+        closeError ??= session.KickReason;
+        if (closeError != null) await CloseWithErrorAsync(ws, closeError.Code, closeError.Text);
+        else await CloseQuietlyAsync(ws);
+        log.LogInformation("{Name} (user {UserId}) left ({Count} online)", name, session.UserId, sessions.Count);
+    }
+
+    Session Join(WebSocket ws, string name, uint preferredColor)
+    {
+        lock (gate)
+        {
+            // One live session per user: a reconnect (e.g. after a Unity domain reload) replaces the old one.
+            foreach (var old in sessions.Values.Where(s => s.Name == name).ToList())
+            {
+                RemoveLocked(old);
+                old.Kick(new Error { Code = "replaced", Text = "You connected from another Editor." });
+            }
+
+            var session = new Session(++nextUserId, name, PickColorLocked(preferredColor), ws);
+            var welcome = new Welcome
+            {
+                YourUserId = session.UserId,
+                YourName = session.Name,
+                YourColor = session.Color,
+                Users = sessions.Values.Select(s => s.ToInfo()).ToList(),
+                RecentChat = chatHistory.ToList(),
+            };
+            session.Send(Wire.Encode(welcome));
+            foreach (var other in sessions.Values)
+            {
+                if (other.LastPresence is { } presence) session.Send(presence);
+            }
+
+            var joined = Wire.Encode(new UserJoined { User = session.ToInfo() });
+            foreach (var other in sessions.Values) other.Send(joined);
+            sessions[session.UserId] = session;
+            return session;
+        }
+    }
+
+    void Leave(Session session)
+    {
+        lock (gate) RemoveLocked(session);
+    }
+
+    void RemoveLocked(Session session)
+    {
+        if (!sessions.TryRemove(session.UserId, out _)) return;
+        var left = Wire.Encode(new UserLeft { UserId = session.UserId });
+        foreach (var other in sessions.Values) other.Send(left);
+    }
+
+    uint PickColorLocked(uint preferred)
+    {
+        preferred &= 0xFFFFFF;
+        var taken = sessions.Values.Select(s => s.Color).ToHashSet();
+        if (preferred != 0 && !taken.Contains(preferred)) return preferred;
+        foreach (var c in Palette)
+        {
+            if (!taken.Contains(c)) return c;
+        }
+        return Palette[nextUserId % Palette.Length];
+    }
+
+    async Task ReadLoopAsync(Session session, byte[] buffer, CancellationToken ct)
+    {
+        while (true)
+        {
+            var message = await ReceiveAsync(session.Socket, buffer, ct);
+            if (message == null) return;
+
+            switch (message)
+            {
+                case UserStatus status:
+                    status.UserId = session.UserId;
+                    lock (gate)
+                    {
+                        session.SceneGuid = status.SceneGuid;
+                        session.SceneName = status.SceneName;
+                    }
+                    Broadcast(Wire.Encode(status), except: session);
+                    break;
+
+                case Presence presence:
+                    if (!presence.IsFinite) throw new ProtocolViolationException("Non-finite camera pose.");
+                    if (!RateLimit(ref session.LastPresenceMs, PresenceIntervalMs)) break;
+                    presence.UserId = session.UserId;
+                    var encoded = Wire.Encode(presence);
+                    session.LastPresence = encoded;
+                    Broadcast(encoded, except: session);
+                    break;
+
+                case Chat chat:
+                    var text = chat.Text.Trim();
+                    if (text.Length == 0 || !RateLimit(ref session.LastChatMs, ChatIntervalMs)) break;
+                    if (text.Length > ProtocolInfo.MaxChatChars) text = text[..ProtocolInfo.MaxChatChars];
+                    var line = new Chat
+                    {
+                        UserId = session.UserId,
+                        Name = session.Name,
+                        Color = session.Color,
+                        TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        Text = text,
+                    };
+                    lock (gate)
+                    {
+                        chatHistory.Add(line);
+                        if (chatHistory.Count > ChatHistory) chatHistory.RemoveAt(0);
+                    }
+                    Broadcast(Wire.Encode(line), except: null);
+                    break;
+
+                case Ping ping:
+                    if (!ping.Position.IsFinite || !ping.Normal.IsFinite) throw new ProtocolViolationException("Non-finite ping.");
+                    if (!RateLimit(ref session.LastPingMs, PingIntervalMs)) break;
+                    ping.UserId = session.UserId;
+                    Broadcast(Wire.Encode(ping), except: session);
+                    break;
+
+                default:
+                    throw new ProtocolViolationException($"Clients may not send {message.Type}.");
+            }
+        }
+    }
+
+    static bool RateLimit(ref long lastMs, long intervalMs)
+    {
+        long now = Environment.TickCount64;
+        if (now - lastMs < intervalMs) return false;
+        lastMs = now;
+        return true;
+    }
+
+    void Broadcast(byte[] data, Session? except)
+    {
+        foreach (var s in sessions.Values)
+        {
+            if (s != except) s.Send(data);
+        }
+    }
+
+    static async Task WriteLoopAsync(Session session, CancellationToken ct)
+    {
+        await foreach (var data in session.Outbox.Reader.ReadAllAsync(ct))
+        {
+            await session.Socket.SendAsync(data, WebSocketMessageType.Binary, true, ct);
+        }
+    }
+
+    /// <returns>The next message, or null when the peer closed the connection.</returns>
+    internal static async Task<Message?> ReceiveAsync(WebSocket ws, byte[] buffer, CancellationToken ct)
+    {
+        int count = 0;
+        while (true)
+        {
+            if (count == buffer.Length) throw new InvalidDataException("Message too large.");
+            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer, count, buffer.Length - count), ct);
+            if (result.MessageType == WebSocketMessageType.Close) return null;
+            if (result.MessageType != WebSocketMessageType.Binary) throw new InvalidDataException("Only binary messages are supported.");
+            count += result.Count;
+            if (result.EndOfMessage) return Wire.Decode(buffer, count);
+        }
+    }
+
+    static async Task CloseWithErrorAsync(WebSocket ws, string code, string text)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            if (ws.State == WebSocketState.Open)
+            {
+                await ws.SendAsync(Wire.Encode(new Error { Code = code, Text = text }), WebSocketMessageType.Binary, true, cts.Token);
+            }
+            await CloseQuietlyAsync(ws, WebSocketCloseStatus.PolicyViolation, code);
+        }
+        catch (Exception e) when (IsConnectionError(e)) { }
+    }
+
+    static async Task CloseQuietlyAsync(WebSocket ws, WebSocketCloseStatus status = WebSocketCloseStatus.NormalClosure, string description = "bye")
+    {
+        try
+        {
+            if (ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await ws.CloseOutputAsync(status, description, cts.Token);
+            }
+        }
+        catch (Exception e) when (IsConnectionError(e)) { }
+    }
+
+    static bool IsConnectionError(Exception e) =>
+        e is OperationCanceledException or WebSocketException or IOException or ObjectDisposedException
+            or InvalidDataException or ChannelClosedException;
+
+    sealed class Session(int userId, string name, uint color, WebSocket socket)
+    {
+        public readonly int UserId = userId;
+        public readonly string Name = name;
+        public readonly uint Color = color;
+        public readonly WebSocket Socket = socket;
+        public readonly CancellationTokenSource Cts = new();
+
+        // A client that can't keep up gets disconnected rather than buffering without bound.
+        public readonly Channel<byte[]> Outbox = Channel.CreateBounded<byte[]>(
+            new BoundedChannelOptions(1024) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+
+        public string SceneGuid = "";
+        public string SceneName = "";
+        public volatile byte[]? LastPresence;
+        public long LastPresenceMs, LastChatMs, LastPingMs;
+        public Error? KickReason;
+
+        public UserInfo ToInfo() => new() { UserId = UserId, Name = Name, Color = Color, SceneGuid = SceneGuid, SceneName = SceneName };
+
+        public void Send(byte[] data)
+        {
+            if (!Outbox.Writer.TryWrite(data)) Kick(new Error { Code = "too_slow", Text = "Connection too slow; disconnected." });
+        }
+
+        public void Kick(Error reason)
+        {
+            KickReason ??= reason;
+            Cts.Cancel();
+        }
+    }
+}
+
+public sealed class ProtocolViolationException(string message) : Exception(message);

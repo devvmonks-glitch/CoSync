@@ -1,0 +1,42 @@
+# CoSync server, reachable ONLY inside your tailnet.
+#
+# The server shares the Tailscale container's network namespace and listens on 127.0.0.1:8080,
+# so it has no published ports. Tailscale Serve terminates HTTPS with your tailnet's certificate
+# and proxies https://cosync.<tailnet>.ts.net -> 127.0.0.1:8080.
+#
+#   cp .env.example .env      # then paste a Tailscale auth key into .env
+#   docker compose up -d --build
+#   docker compose run --rm cosync add-user Alice
+services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: cosync
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?Set TS_AUTHKEY in docker/.env}
+      TS_HOSTNAME: cosync
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "false"
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - ./tailscale/serve.json:/config/serve.json:ro
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    restart: unless-stopped
+
+  cosync:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    network_mode: service:tailscale
+    depends_on:
+      - tailscale
+    volumes:
+      - cosync-data:/data
+    restart: unless-stopped
+
+volumes:
+  tailscale-state:
+  cosync-data:
