@@ -8,8 +8,9 @@ namespace CoSync.Protocol
 {
     public static class ProtocolInfo
     {
-        public const int Version = 1;
-        public const int MaxMessageBytes = 64 * 1024;
+        public const int Version = 2;
+        public const int MaxMessageBytes = 1024 * 1024;
+        public const int MaxLocks = 4096;
         public const int MaxChatChars = 500;
         public const int MaxNameChars = 64;
         public const int MaxSceneNameChars = 128;
@@ -27,6 +28,12 @@ namespace CoSync.Protocol
         Presence = 7,
         Chat = 8,
         Ping = 9,
+        SceneOps = 10,
+        SceneSubscribe = 11,
+        SceneSynced = 12,
+        OpRejected = 13,
+        LockRequest = 14,
+        LocksChanged = 15,
     }
 
     public struct Vec3

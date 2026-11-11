@@ -259,6 +259,8 @@ namespace CoSync.Editor
                     foreach (var line in w.RecentChat) AddChat(line);
                     SetStatus($"Connected as {MyName}");
                     PresenceSender.ResendAll();
+                    SceneSync.OnConnected();
+                    LockManager.OnConnected();
                     break;
 
                 case UserJoined joined:
@@ -292,6 +294,22 @@ namespace CoSync.Editor
 
                 case Protocol.Ping ping:
                     PingReceived?.Invoke(ping);
+                    return;
+
+                case SceneOps ops:
+                    SceneSync.OnRemoteOps(ops);
+                    return;
+
+                case SceneSynced synced:
+                    SceneSync.OnSynced(synced);
+                    return;
+
+                case OpRejected rejected:
+                    SceneSync.OnRejected(rejected);
+                    return;
+
+                case LocksChanged locks:
+                    LockManager.OnLocksChanged(locks);
                     return;
 
                 case Protocol.Error error:
@@ -357,6 +375,8 @@ namespace CoSync.Editor
             State = ConnectionState.Disconnected;
             Users.Clear();
             PresenceRenderer.FollowUserId = 0;
+            SceneSync.OnDisconnected();
+            LockManager.Clear();
             if (changed) Changed?.Invoke();
         }
 

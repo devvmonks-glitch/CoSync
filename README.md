@@ -7,7 +7,25 @@ Real-time collaboration for the Unity 6 Editor. **Milestone 1** delivers presenc
 - Team chat.
 - **Shift+G** over the Scene view drops a ping marker that everyone in that scene sees for 5 seconds. You can rebind it under Edit ▸ Shortcuts ▸ CoSync.
 
-Scene, asset and script sync arrive in milestones 2–3.
+**Milestone 2** adds live scene sync:
+
+- **What syncs:** creating, deleting, renaming, moving and reparenting objects, adding and removing components, and any serialized field. References to assets and to other scene objects are included.
+- **Locks:** selecting an object locks it. Others see it outlined in your color in the Scene view and tagged in the Hierarchy.
+  - A property edit someone else makes to your locked object snaps back.
+  - A structural edit (add, remove, reparent) to a locked object isn't shared, and the person who made it is told to press Ctrl+Z.
+  - The server rejects any change to a locked object that slips through.
+- **Play Mode:** changes teammates make while you're in Play Mode are applied when you return to Edit Mode.
+- **Late joiners:** the server keeps an op log per scene. Opening a scene replays everything since your last save of it, and every op is safe to replay.
+
+Asset and script file sync arrives in milestone 3.
+
+### Known limitations (milestone 2)
+
+- **Background Editors:** a Unity Editor in the background barely updates, so teammates' changes appear when you switch back to it.
+- **Not synced yet:** AnimationCurve, Gradient and `[SerializeReference]` fields. A warning is logged once per type.
+- **In-memory log:** the server's op log lives in memory and isn't compacted. Restarting the server forgets it; snapshots and history arrive in milestone 4.
+- **No file sync yet:** scene files aren't synced (milestone 3), so everyone should start from the same copy of each scene.
+- **Diagnostics:** Window ▸ CoSync Diagnostics has **Dump Object Ids** and **Verbose Logging**. To log every op on the server, start it with `Logging__LogLevel__CoSync.Server=Debug`.
 
 ## Layout
 

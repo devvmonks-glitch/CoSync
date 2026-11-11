@@ -6,7 +6,8 @@ using CoSync.Protocol;
 namespace CoSync.Server;
 
 /// <summary>
-/// One room per server: tracks connected Editors and relays presence, chat and pings.
+/// One room per server: tracks connected Editors, relays presence, chat and pings, owns object locks,
+/// and orders scene ops into a per-scene log that late joiners replay.
 /// The server stamps the sender's id/name on everything it relays, so clients can't impersonate each other.
 /// </summary>
 public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
@@ -24,9 +25,17 @@ public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
     const long PingIntervalMs = 300;
 
     readonly ConcurrentDictionary<int, Session> sessions = new();
-    readonly object gate = new(); // guards join/leave, color assignment and chat history
+    readonly object gate = new(); // guards join/leave, colors, chat history, locks, scene logs and subscriptions
     readonly List<Chat> chatHistory = new();
+    readonly Dictionary<string, int> lockOwners = new();
+    readonly Dictionary<string, List<LogEntry>> sceneLogs = new();
     int nextUserId;
+
+    // Starts from wall-clock time so sequence numbers keep increasing across server restarts;
+    // clients' saved cursors then never point past ops issued by a fresh server.
+    long nextSeq = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000;
+
+    readonly record struct LogEntry(long Seq, byte[] Data);
 
     public int SessionCount => sessions.Count;
 
@@ -125,6 +134,11 @@ public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
                 if (other.LastPresence is { } presence) session.Send(presence);
             }
 
+            foreach (var other in sessions.Values)
+            {
+                if (other.Locks.Count > 0) session.Send(Wire.Encode(new LocksChanged { UserId = other.UserId, ObjectGuids = other.Locks.ToList() }));
+            }
+
             var joined = Wire.Encode(new UserJoined { User = session.ToInfo() });
             foreach (var other in sessions.Values) other.Send(joined);
             sessions[session.UserId] = session;
@@ -140,6 +154,13 @@ public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
     void RemoveLocked(Session session)
     {
         if (!sessions.TryRemove(session.UserId, out _)) return;
+        if (session.Locks.Count > 0)
+        {
+            foreach (var guid in session.Locks) lockOwners.Remove(guid);
+            session.Locks.Clear();
+            var released = Wire.Encode(new LocksChanged { UserId = session.UserId });
+            foreach (var other in sessions.Values) other.Send(released);
+        }
         var left = Wire.Encode(new UserLeft { UserId = session.UserId });
         foreach (var other in sessions.Values) other.Send(left);
     }
@@ -211,10 +232,118 @@ public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
                     Broadcast(Wire.Encode(ping), except: session);
                     break;
 
+                case SceneSubscribe subscribe:
+                    HandleSubscribe(session, subscribe);
+                    break;
+
+                case LockRequest request:
+                    HandleLockRequest(session, request);
+                    break;
+
+                case SceneOps ops:
+                    HandleSceneOps(session, ops);
+                    break;
+
                 default:
                     throw new ProtocolViolationException($"Clients may not send {message.Type}.");
             }
         }
+    }
+
+    void HandleSubscribe(Session session, SceneSubscribe subscribe)
+    {
+        var wanted = subscribe.Scenes
+            .Where(s => s.SceneGuid.Length > 0)
+            .GroupBy(s => s.SceneGuid)
+            .Select(g => g.First())
+            .ToList();
+
+        lock (gate)
+        {
+            session.Subscribed.RemoveWhere(guid => wanted.All(w => w.SceneGuid != guid));
+            foreach (var cursor in wanted)
+            {
+                if (!session.Subscribed.Add(cursor.SceneGuid)) continue; // already live; nothing to catch up on
+
+                long latest = 0;
+                if (sceneLogs.TryGetValue(cursor.SceneGuid, out var sceneLog) && sceneLog.Count > 0)
+                {
+                    foreach (var entry in sceneLog)
+                    {
+                        if (entry.Seq > cursor.FromSeq) session.Send(entry.Data);
+                    }
+                    latest = sceneLog[^1].Seq;
+                }
+                session.Send(Wire.Encode(new SceneSynced { SceneGuid = cursor.SceneGuid, Seq = latest }));
+            }
+        }
+    }
+
+    void HandleLockRequest(Session session, LockRequest request)
+    {
+        var requested = request.ObjectGuids.Where(g => g.Length > 0).ToHashSet();
+        lock (gate)
+        {
+            foreach (var guid in session.Locks)
+            {
+                if (!requested.Contains(guid)) lockOwners.Remove(guid);
+            }
+            session.Locks.Clear();
+            foreach (var guid in requested)
+            {
+                if (lockOwners.TryGetValue(guid, out var owner) && owner != session.UserId) continue;
+                lockOwners[guid] = session.UserId;
+                session.Locks.Add(guid);
+            }
+            // Everyone, including the requester, learns which of its requests were granted.
+            Broadcast(Wire.Encode(new LocksChanged { UserId = session.UserId, ObjectGuids = session.Locks.ToList() }), except: null);
+        }
+    }
+
+    void HandleSceneOps(Session session, SceneOps ops)
+    {
+        if (ops.SceneGuid.Length == 0 || ops.Ops.Count == 0) return;
+
+        lock (gate)
+        {
+            var blocked = ops.Ops
+                .Select(op => op.ObjectGuid)
+                .Distinct()
+                .Where(guid => lockOwners.TryGetValue(guid, out var owner) && owner != session.UserId)
+                .ToList();
+            if (blocked.Count > 0)
+            {
+                session.Send(Wire.Encode(new OpRejected
+                {
+                    SceneGuid = ops.SceneGuid,
+                    ObjectGuids = blocked,
+                    Text = "Someone else is editing that object.",
+                }));
+                return;
+            }
+
+            ops.Seq = ++nextSeq;
+            ops.UserId = session.UserId;
+            if (log.IsEnabled(LogLevel.Debug))
+                log.LogDebug("{Name}: seq {Seq}, {Ops}", session.Name, ops.Seq,
+                    string.Join(", ", ops.Ops.Select(o => $"{o.Kind} {o.ObjectGuid[..Math.Min(8, o.ObjectGuid.Length)]}")));
+            var data = Wire.Encode(ops);
+            if (!sceneLogs.TryGetValue(ops.SceneGuid, out var sceneLog)) sceneLogs[ops.SceneGuid] = sceneLog = new List<LogEntry>();
+            sceneLog.Add(new LogEntry(ops.Seq, data));
+            if (sceneLog.Count % 50_000 == 0)
+                log.LogWarning("Scene {Scene} op log has {Count} entries; compaction arrives with snapshots (milestone 4)", ops.SceneGuid, sceneLog.Count);
+
+            foreach (var other in sessions.Values)
+            {
+                if (other != session && other.Subscribed.Contains(ops.SceneGuid)) other.Send(data);
+            }
+        }
+    }
+
+    /// <summary>Test hook: who holds a lock on this object (0 = nobody).</summary>
+    internal int LockOwner(string guid)
+    {
+        lock (gate) return lockOwners.TryGetValue(guid, out var owner) ? owner : 0;
     }
 
     static bool RateLimit(ref long lastMs, long intervalMs)
@@ -296,8 +425,13 @@ public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
         public readonly CancellationTokenSource Cts = new();
 
         // A client that can't keep up gets disconnected rather than buffering without bound.
+        // Large enough to hold a scene backlog sent on subscribe.
         public readonly Channel<byte[]> Outbox = Channel.CreateBounded<byte[]>(
-            new BoundedChannelOptions(1024) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+            new BoundedChannelOptions(100_000) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+
+        // Guarded by the hub's gate.
+        public readonly HashSet<string> Subscribed = new();
+        public readonly HashSet<string> Locks = new();
 
         public string SceneGuid = "";
         public string SceneName = "";

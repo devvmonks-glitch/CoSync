@@ -1,7 +1,9 @@
 {
     "name": "CoSync.Editor",
     "rootNamespace": "CoSync.Editor",
-    "references": [],
+    "references": [
+        "CoSync.Runtime"
+    ],
     "includePlatforms": [
         "Editor"
     ],

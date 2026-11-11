@@ -1,6 +1,7 @@
 #nullable disable
 // Shared between the Unity package and the server (linked into CoSync.Server.csproj).
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
@@ -57,6 +58,12 @@ namespace CoSync.Protocol
                 case MsgType.Presence: return new Presence();
                 case MsgType.Chat: return new Chat();
                 case MsgType.Ping: return new Ping();
+                case MsgType.SceneOps: return new SceneOps();
+                case MsgType.SceneSubscribe: return new SceneSubscribe();
+                case MsgType.SceneSynced: return new SceneSynced();
+                case MsgType.OpRejected: return new OpRejected();
+                case MsgType.LockRequest: return new LockRequest();
+                case MsgType.LocksChanged: return new LocksChanged();
                 default: throw new InvalidDataException("Unknown message type " + (byte)type);
             }
         }
@@ -75,6 +82,27 @@ namespace CoSync.Protocol
             int n = r.ReadInt32();
             if (n < 0 || n > max) throw new InvalidDataException("Bad element count " + n);
             return n;
+        }
+
+        internal static int ReadSmallCount(BinaryReader r, int max)
+        {
+            int n = r.ReadByte();
+            if (n > max) throw new InvalidDataException("Bad element count " + n);
+            return n;
+        }
+
+        internal static void WriteStrings(BinaryWriter w, List<string> list)
+        {
+            w.Write(list.Count);
+            foreach (var s in list) w.Write(s);
+        }
+
+        internal static List<string> ReadStrings(BinaryReader r, int maxCount, int maxChars)
+        {
+            int n = ReadCount(r, maxCount);
+            var list = new List<string>(n);
+            for (int i = 0; i < n; i++) list.Add(ReadString(r, maxChars));
+            return list;
         }
 
         internal static void Write(BinaryWriter w, Vec3 v)
