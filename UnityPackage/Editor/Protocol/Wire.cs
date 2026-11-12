@@ -64,6 +64,11 @@ namespace CoSync.Protocol
                 case MsgType.OpRejected: return new OpRejected();
                 case MsgType.LockRequest: return new LockRequest();
                 case MsgType.LocksChanged: return new LocksChanged();
+                case MsgType.FileLockRequest: return new FileLockRequest();
+                case MsgType.FileLocksChanged: return new FileLocksChanged();
+                case MsgType.FileCommit: return new FileCommit();
+                case MsgType.FileCommitResult: return new FileCommitResult();
+                case MsgType.FilesChanged: return new FilesChanged();
                 default: throw new InvalidDataException("Unknown message type " + (byte)type);
             }
         }

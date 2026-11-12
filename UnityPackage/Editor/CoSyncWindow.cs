@@ -19,6 +19,11 @@ namespace CoSync.Editor
         Label statusLabel;
         Label warningLabel;
         VisualElement usersList;
+        Label filesStatus;
+        ProgressBar filesProgress;
+        Button pauseButton;
+        VisualElement locksList;
+        Label activityLabel;
         ScrollView chatLog;
         TextField chatInput;
         int renderedChatCount = -1;
@@ -75,7 +80,36 @@ namespace CoSync.Editor
 
             root.Add(Header("Online"));
             usersList = new VisualElement();
+            usersList.style.flexShrink = 0;
             root.Add(usersList);
+
+            root.Add(Header("Files"));
+            var filesRow = Row();
+            filesRow.style.alignItems = Align.Center;
+            filesStatus = new Label { enableRichText = false };
+            filesStatus.style.flexGrow = 1;
+            filesStatus.style.flexShrink = 1;
+            filesStatus.style.whiteSpace = WhiteSpace.Normal;
+            pauseButton = new Button(() => FileSync.SetPaused(!FileSync.Paused)) { tooltip = "Pause or resume file transfers. Downloads resume where they stopped." };
+            filesRow.Add(filesStatus);
+            filesRow.Add(pauseButton);
+            filesRow.style.flexShrink = 0;
+            root.Add(filesRow);
+            filesProgress = new ProgressBar();
+            filesProgress.style.flexShrink = 0;
+            root.Add(filesProgress);
+            locksList = new VisualElement();
+            locksList.style.flexShrink = 0;
+            root.Add(locksList);
+            activityLabel = new Label { enableRichText = false };
+            activityLabel.style.color = Muted;
+            activityLabel.style.fontSize = 10;
+            activityLabel.style.whiteSpace = WhiteSpace.NoWrap;
+            activityLabel.style.overflow = Overflow.Hidden;
+            activityLabel.style.textOverflow = TextOverflow.Ellipsis;
+            activityLabel.style.flexShrink = 0;
+            root.Add(activityLabel);
+            root.schedule.Execute(RefreshFiles).Every(500);
 
             root.Add(Header("Chat"));
             chatLog = new ScrollView(ScrollViewMode.Vertical);
@@ -152,6 +186,9 @@ namespace CoSync.Editor
                 usersList.Add(MutedLabel("Not connected."));
             }
 
+            RefreshLocks(connected);
+            RefreshFiles();
+
             if (CoSyncClient.Chat.Count != renderedChatCount || CoSyncClient.Chat.Count == 0)
             {
                 renderedChatCount = CoSyncClient.Chat.Count;
@@ -160,6 +197,58 @@ namespace CoSync.Editor
                 chatLog.schedule.Execute(() => chatLog.scrollOffset = new Vector2(0, float.MaxValue));
             }
         }
+
+        void RefreshFiles()
+        {
+            if (filesStatus == null) return;
+            bool connected = CoSyncClient.State == ConnectionState.Connected;
+            var (phase, up, down, done, total) = FileSync.Progress;
+            pauseButton.text = FileSync.Paused ? "Resume" : "Pause";
+            filesStatus.text = !connected ? "Not connected."
+                : FileSync.Paused ? "Paused."
+                : phase.Length > 0 ? phase
+                : "Up to date.";
+            bool busy = connected && total > 0;
+            filesProgress.style.display = busy ? DisplayStyle.Flex : DisplayStyle.None;
+            if (busy)
+            {
+                filesProgress.value = 100f * done / total;
+                filesProgress.title = $"{Bytes(done)} / {Bytes(total)}" + (up > 0 ? $" · {up} up" : "") + (down > 0 ? $" · {down} down" : "");
+            }
+            var activity = FileSync.Activity();
+            activityLabel.text = string.Join("\n", activity.Skip(Mathf.Max(0, activity.Count - 3)));
+            activityLabel.style.display = activity.Count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        void RefreshLocks(bool connected)
+        {
+            locksList.Clear();
+            var mine = connected ? FileLocks.MyLocks.ToList() : new System.Collections.Generic.List<string>();
+            if (mine.Count == 0) return;
+            var header = Row();
+            header.style.alignItems = Align.Center;
+            var title = MutedLabel($"Your file locks ({mine.Count})");
+            title.style.flexGrow = 1;
+            header.Add(title);
+            header.Add(new Button(() => FileLocks.Release(mine.ToArray())) { text = "Release all" });
+            locksList.Add(header);
+            foreach (var path in mine.Take(8))
+            {
+                var row = Row();
+                row.style.alignItems = Align.Center;
+                var label = new Label(path) { enableRichText = false, tooltip = path };
+                label.style.flexGrow = 1;
+                label.style.flexShrink = 1;
+                label.style.overflow = Overflow.Hidden;
+                row.Add(label);
+                row.Add(new Button(() => FileLocks.Release(path)) { text = "Release" });
+                locksList.Add(row);
+            }
+            if (mine.Count > 8) locksList.Add(MutedLabel($"…and {mine.Count - 8} more"));
+        }
+
+        static string Bytes(long n) =>
+            n >= 1L << 30 ? $"{n / (double)(1L << 30):0.0} GB" : n >= 1 << 20 ? $"{n / (double)(1 << 20):0.0} MB" : $"{n / 1024.0:0} KB";
 
         /// <param name="user">null for the local user.</param>
         VisualElement UserRow(RemoteUser user)

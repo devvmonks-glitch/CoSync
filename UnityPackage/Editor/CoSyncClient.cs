@@ -261,6 +261,7 @@ namespace CoSync.Editor
                     PresenceSender.ResendAll();
                     SceneSync.OnConnected();
                     LockManager.OnConnected();
+                    FileSync.OnConnected();
                     break;
 
                 case UserJoined joined:
@@ -310,6 +311,18 @@ namespace CoSync.Editor
 
                 case LocksChanged locks:
                     LockManager.OnLocksChanged(locks);
+                    return;
+
+                case FileLocksChanged fileLocks:
+                    FileLocks.OnLocksChanged(fileLocks);
+                    return;
+
+                case FilesChanged files:
+                    FileSync.OnFilesChanged(files);
+                    return;
+
+                case FileCommitResult result:
+                    FileSync.OnCommitResult(result);
                     return;
 
                 case Protocol.Error error:
@@ -377,6 +390,8 @@ namespace CoSync.Editor
             PresenceRenderer.FollowUserId = 0;
             SceneSync.OnDisconnected();
             LockManager.Clear();
+            FileSync.OnDisconnected();
+            FileLocks.Clear();
             if (changed) Changed?.Invoke();
         }
 

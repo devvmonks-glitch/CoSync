@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using CoSync.Protocol;
 using CoSync.Server;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace CoSync.Server.Tests;
@@ -22,8 +23,7 @@ public sealed class ServerFixture : IDisposable
               { "Name": "Bob",   "TokenSha256": "{{TokenAuthenticator.Hash(BobToken)}}" }
             ] } }
             """);
-        Environment.SetEnvironmentVariable("COSYNC_DATA", dataDir);
-        Factory = new WebApplicationFactory<Program>();
+        Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.UseSetting("COSYNC_DATA", dataDir));
     }
 
     public async Task<TestClient> ConnectAsync(string token, uint color = 0, int version = ProtocolInfo.Version)
@@ -177,7 +177,8 @@ public sealed class HubTests(ServerFixture server) : IClassFixture<ServerFixture
 
         // Bob's next message must be his own chat line, not his ping coming back.
         await bob.SendAsync(new Chat { Text = "marker" });
-        var next = await bob.ReceiveAsync();
+        Message? next;
+        do next = await bob.ReceiveAsync(); while (next is FileLocksChanged);
         Assert.IsType<Chat>(next);
     }
 

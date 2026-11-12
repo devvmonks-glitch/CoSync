@@ -64,7 +64,7 @@ namespace CoSync.Editor
 
         const string VerboseKey = "CoSync.Verbose";
         const string VerboseMenu = "Window/CoSync Diagnostics/Verbose Logging";
-        static bool Verbose => SessionState.GetBool(VerboseKey, false);
+        internal static bool Verbose => SessionState.GetBool(VerboseKey, false);
 
         [MenuItem(VerboseMenu)]
         static void ToggleVerbose() => SessionState.SetBool(VerboseKey, !Verbose);

@@ -8,7 +8,7 @@ namespace CoSync.Protocol
 {
     public static class ProtocolInfo
     {
-        public const int Version = 2;
+        public const int Version = 3;
         public const int MaxMessageBytes = 1024 * 1024;
         public const int MaxLocks = 4096;
         public const int MaxChatChars = 500;
@@ -34,6 +34,11 @@ namespace CoSync.Protocol
         OpRejected = 13,
         LockRequest = 14,
         LocksChanged = 15,
+        FileLockRequest = 16,
+        FileLocksChanged = 17,
+        FileCommit = 18,
+        FileCommitResult = 19,
+        FilesChanged = 20,
     }
 
     public struct Vec3

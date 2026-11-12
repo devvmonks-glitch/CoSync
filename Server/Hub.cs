@@ -7,11 +7,16 @@ namespace CoSync.Server;
 
 /// <summary>
 /// One room per server: tracks connected Editors, relays presence, chat and pings, owns object locks,
-/// and orders scene ops into a per-scene log that late joiners replay.
+/// orders scene ops into a per-scene log that late joiners replay, and owns file locks and file commits.
 /// The server stamps the sender's id/name on everything it relays, so clients can't impersonate each other.
 /// </summary>
-public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
+public sealed class Hub : IDisposable
 {
+    readonly TokenAuthenticator auth;
+    readonly FileStore files;
+    readonly ILogger<Hub> log;
+    readonly Timer sweepTimer;
+
     static readonly uint[] Palette =
     {
         0xE6194B, 0x3CB44B, 0x4363D8, 0xF58231, 0x911EB4,
@@ -24,11 +29,19 @@ public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
     const long ChatIntervalMs = 250;
     const long PingIntervalMs = 300;
 
+    // File locks are owned by a user (not a session), so they survive a reconnect after a domain reload.
+    // They're released when their owner has been offline this long, or hasn't touched them for FileLockIdle.
+    internal static readonly TimeSpan FileLockGrace = TimeSpan.FromSeconds(90);
+    internal static readonly TimeSpan FileLockIdle = TimeSpan.FromHours(4);
+    const int MaxBroadcastBytes = 900 * 1024;
+
     readonly ConcurrentDictionary<int, Session> sessions = new();
     readonly object gate = new(); // guards join/leave, colors, chat history, locks, scene logs and subscriptions
     readonly List<Chat> chatHistory = new();
     readonly Dictionary<string, int> lockOwners = new();
     readonly Dictionary<string, List<LogEntry>> sceneLogs = new();
+    readonly Dictionary<string, FileLock> fileLocks = new(FilePaths.Comparer);
+    readonly Dictionary<string, long> offlineSinceMs = new();
     int nextUserId;
 
     // Starts from wall-clock time so sequence numbers keep increasing across server restarts;
@@ -36,6 +49,22 @@ public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
     long nextSeq = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000;
 
     readonly record struct LogEntry(long Seq, byte[] Data);
+
+    sealed class FileLock(string owner, long nowMs)
+    {
+        public readonly string Owner = owner;
+        public long ActiveMs = nowMs;
+    }
+
+    public Hub(TokenAuthenticator auth, FileStore files, ILogger<Hub> log)
+    {
+        this.auth = auth;
+        this.files = files;
+        this.log = log;
+        sweepTimer = new Timer(_ => SweepFileLocks(Environment.TickCount64), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+    }
+
+    public void Dispose() => sweepTimer.Dispose();
 
     public int SessionCount => sessions.Count;
 
@@ -139,6 +168,13 @@ public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
                 if (other.Locks.Count > 0) session.Send(Wire.Encode(new LocksChanged { UserId = other.UserId, ObjectGuids = other.Locks.ToList() }));
             }
 
+            offlineSinceMs.Remove(name);
+            session.Send(Wire.Encode(new FileLocksChanged
+            {
+                Full = true,
+                Locked = fileLocks.Select(kv => new FileLockInfo { Path = kv.Key, Owner = kv.Value.Owner }).ToList(),
+            }));
+
             var joined = Wire.Encode(new UserJoined { User = session.ToInfo() });
             foreach (var other in sessions.Values) other.Send(joined);
             sessions[session.UserId] = session;
@@ -161,6 +197,7 @@ public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
             var released = Wire.Encode(new LocksChanged { UserId = session.UserId });
             foreach (var other in sessions.Values) other.Send(released);
         }
+        if (!sessions.Values.Any(s => s.Name == session.Name)) offlineSinceMs[session.Name] = Environment.TickCount64;
         var left = Wire.Encode(new UserLeft { UserId = session.UserId });
         foreach (var other in sessions.Values) other.Send(left);
     }
@@ -242,6 +279,14 @@ public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
 
                 case SceneOps ops:
                     HandleSceneOps(session, ops);
+                    break;
+
+                case FileLockRequest request:
+                    HandleFileLockRequest(session, request);
+                    break;
+
+                case FileCommit commit:
+                    HandleFileCommit(session, commit);
                     break;
 
                 default:
@@ -338,6 +383,141 @@ public sealed class Hub(TokenAuthenticator auth, ILogger<Hub> log)
                 if (other != session && other.Subscribed.Contains(ops.SceneGuid)) other.Send(data);
             }
         }
+    }
+
+    void HandleFileLockRequest(Session session, FileLockRequest request)
+    {
+        long now = Environment.TickCount64;
+        var change = new FileLocksChanged();
+        lock (gate)
+        {
+            foreach (var path in request.Release.Select(FilePaths.LockKey).Distinct(FilePaths.Comparer))
+            {
+                if (fileLocks.TryGetValue(path, out var held) && held.Owner == session.Name)
+                {
+                    fileLocks.Remove(path);
+                    change.Released.Add(path);
+                }
+            }
+
+            int mine = fileLocks.Values.Count(l => l.Owner == session.Name);
+            foreach (var path in request.Claim.Select(FilePaths.LockKey).Distinct(FilePaths.Comparer))
+            {
+                // Scenes are edited together through scene ops, so they're never locked as files.
+                if (!FilePaths.IsValid(path) || FilePaths.IsScene(path)) continue;
+                if (fileLocks.TryGetValue(path, out var held))
+                {
+                    if (held.Owner == session.Name) held.ActiveMs = now;
+                    continue;
+                }
+                if (mine >= FileLimits.MaxLockPaths) break;
+                fileLocks[path] = new FileLock(session.Name, now);
+                change.Locked.Add(new FileLockInfo { Path = path, Owner = session.Name });
+                mine++;
+            }
+
+            if (change.Locked.Count > 0 || change.Released.Count > 0) Broadcast(Wire.Encode(change), except: null);
+        }
+    }
+
+    void HandleFileCommit(Session session, FileCommit commit)
+    {
+        long now = Environment.TickCount64;
+        var result = new FileCommitResult { RequestId = commit.RequestId };
+        var changed = new List<FileEntry>();
+        lock (gate)
+        {
+            foreach (var op in commit.Ops)
+            {
+                var (code, text) = CheckFileOp(session, op);
+                result.Results.Add(new FileOpResult { Path = op.Path, Ok = code == null, Code = code ?? "", Text = text ?? "" });
+                if (code != null) continue;
+
+                if (fileLocks.TryGetValue(FilePaths.LockKey(op.Path), out var held)) held.ActiveMs = now;
+                var current = files.CurrentHash(op.Path);
+                if (op.Kind == FileOpKind.Put && current != op.Hash) changed.Add(files.ApplyPut(op, session.Name));
+                else if (op.Kind == FileOpKind.Delete && current.Length > 0) changed.Add(files.ApplyDelete(op.Path, session.Name));
+            }
+
+            if (log.IsEnabled(LogLevel.Debug))
+                log.LogDebug("{Name}: file commit {Id}: {Ops}", session.Name, commit.RequestId,
+                    string.Join(", ", result.Results.Select(r => r.Ok ? r.Path : $"{r.Path} ({r.Code})")));
+
+            // The committer hears the outcome first, then everyone (committer included) gets the new entries.
+            session.Send(Wire.Encode(result));
+            var batch = new FilesChanged();
+            int bytes = 0;
+            foreach (var entry in changed)
+            {
+                int size = entry.Path.Length * 3 + entry.Author.Length * 3 + 128 + entry.Chunks.Count * FileLimits.HashBytes;
+                if (batch.Entries.Count > 0 && (bytes + size > MaxBroadcastBytes || batch.Entries.Count == FileLimits.MaxOpsPerCommit))
+                {
+                    Broadcast(Wire.Encode(batch), except: null);
+                    batch = new FilesChanged();
+                    bytes = 0;
+                }
+                batch.Entries.Add(entry);
+                bytes += size;
+            }
+            if (batch.Entries.Count > 0) Broadcast(Wire.Encode(batch), except: null);
+        }
+    }
+
+    /// <returns>(null, null) if the op may be applied, otherwise a rejection code and message.</returns>
+    (string? code, string? text) CheckFileOp(Session session, FileOp op)
+    {
+        if (!FilePaths.IsValid(op.Path)) return ("invalid", "Not a syncable project path.");
+        if (fileLocks.TryGetValue(FilePaths.LockKey(op.Path), out var held) && held.Owner != session.Name)
+            return ("locked", $"{held.Owner} has this file locked.");
+
+        // Already in the requested state (e.g. two Editors uploading the same file): nothing to apply, nothing to conflict with.
+        var current = files.CurrentHash(op.Path);
+        if (op.Kind == FileOpKind.Delete && current.Length == 0) return (null, null);
+        if (op.Kind == FileOpKind.Put && current == op.Hash && current.Length > 0) return (null, null);
+
+        // Scenes change through live scene ops, so whoever saves last wins; everything else must be based on the latest version.
+        if (!FilePaths.IsScene(op.Path) && op.BaseHash != current)
+            return ("conflict", "Someone else changed this file first.");
+
+        if (op.Kind != FileOpKind.Put) return (null, null);
+        if (!FileWire.IsHash(op.Hash) || op.Size < 0) return ("invalid", "Bad hash or size.");
+        long expectedChunks = (op.Size + FileLimits.ChunkSize - 1) / FileLimits.ChunkSize;
+        if (op.Chunks.Count != expectedChunks) return ("invalid", "Chunk count doesn't match the file size.");
+        long total = 0;
+        foreach (var chunk in op.Chunks)
+        {
+            long size = files.BlobSize(chunk);
+            if (size < 0) return ("missing_chunks", "Upload the file's chunks before committing it.");
+            total += size;
+        }
+        if (total != op.Size) return ("invalid", "Chunk sizes don't add up to the file size.");
+        return (null, null);
+    }
+
+    /// <summary>Releases file locks whose owner has been gone longer than the grace period, or that sat idle too long.</summary>
+    internal void SweepFileLocks(long nowMs)
+    {
+        lock (gate)
+        {
+            var released = fileLocks
+                .Where(kv =>
+                    (offlineSinceMs.TryGetValue(kv.Value.Owner, out var since) && nowMs - since >= FileLockGrace.TotalMilliseconds) ||
+                    nowMs - kv.Value.ActiveMs >= FileLockIdle.TotalMilliseconds)
+                .Select(kv => kv.Key)
+                .ToList();
+            if (released.Count == 0) return;
+            foreach (var path in released) fileLocks.Remove(path);
+            Broadcast(Wire.Encode(new FileLocksChanged { Released = released }), except: null);
+            log.LogInformation("Released {Count} stale file locks", released.Count);
+        }
+    }
+
+    public bool IsOnline(string name) => sessions.Values.Any(s => s.Name == name);
+
+    /// <summary>Test hook: which user holds a file lock (null = nobody).</summary>
+    internal string? FileLockOwner(string path)
+    {
+        lock (gate) return fileLocks.TryGetValue(FilePaths.LockKey(path), out var l) ? l.Owner : null;
     }
 
     /// <summary>Test hook: who holds a lock on this object (0 = nobody).</summary>

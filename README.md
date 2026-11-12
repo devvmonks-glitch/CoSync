@@ -17,14 +17,36 @@ Real-time collaboration for the Unity 6 Editor. **Milestone 1** delivers presenc
 - **Play Mode:** changes teammates make while you're in Play Mode are applied when you return to Edit Mode.
 - **Late joiners:** the server keeps an op log per scene. Opening a scene replays everything since your last save of it, and every op is safe to replay.
 
-Asset and script file sync arrives in milestone 3.
+**Milestone 3** adds file sync:
+
+- **What syncs:** everything under `Assets/` and `ProjectSettings/`, `Packages/manifest.json` and `packages-lock.json`, and packages embedded in the project's `Packages/` folder, `.meta` files included.
+  - Packages referenced from elsewhere (registry, git, `file:`) aren't synced. Their entry in the manifest is.
+  - Skipped: hidden files, folders ending in `~` (which Unity ignores too), and anything listed in an optional `.cosyncignore` at the project root. Each line there is a path prefix (`Assets/Raw/`) or an extension (`*.psd`), and `#` starts a comment.
+- **How it moves:**
+  - Files are cut into 4 MB chunks named by their SHA-256. Only chunks the server doesn't already have are uploaded, so renames, copies and re-saves cost almost nothing.
+  - Downloads land in `Library/CoSync/chunks` first, so an interrupted download resumes where it stopped: after a crash, a disconnect, or **Pause** in the CoSync window.
+  - Each finished file is checked against its hash and swapped into place in one step. Unity then refreshes once per batch.
+- **First connect:** the first Editor to connect uploads its project. Everyone else downloads what they're missing, and files that are already identical aren't transferred.
+- **Conflicts:** an asset that you and a teammate changed at the same time takes their version, and yours is kept under `CoSyncConflicts/` at the project root, outside `Assets/` so Unity doesn't import it. Scenes are the exception: their content is already shared live, so the last save wins. A scene you have open is never overwritten under you; the newer file is applied when you close it.
+- **File locks:**
+  - Opening a script or other text asset from Unity, or opening a prefab in Prefab Mode, locks it for you. You can also use **Assets ▸ CoSync ▸ Lock / Release Lock**.
+  - On everyone else's machine a locked file is set read-only, so their IDE warns before editing it. It's also greyed out in the Inspector, refused on save, and tagged with your name in the Project window.
+  - The server rejects any upload to a file someone else has locked.
+  - Locks belong to the user, not the connection, so they survive the reconnect after every script recompile. They're released when you release them, when you leave Prefab Mode, when you've been offline for 90 seconds, or after 4 hours without use.
+  - The CoSync window lists your locks with **Release** buttons.
+- **Server storage:** chunks are stored in `DATA_DIR/files/blobs`. The file list is an append-only journal in `DATA_DIR/files/manifest.journal`, replayed and compacted on startup, so it survives restarts (unlike the scene op log).
+
+### Known limitations (milestone 3)
+
+- **Project settings** are written to disk, but Unity doesn't reload every settings file while running. Restart Unity after a teammate changes them (the CoSync window says so). If you change the same setting before restarting, Unity's in-memory copy can overwrite theirs.
+- **Deleted files can come back:** a teammate who joins with an old copy of the project re-uploads files that were deleted while they were away.
+- **Long paths:** keep projects out of deeply nested folders. Unity's file APIs still stop at Windows' 260-character path limit.
 
 ### Known limitations (milestone 2)
 
 - **Background Editors:** a Unity Editor in the background barely updates, so teammates' changes appear when you switch back to it.
 - **Not synced yet:** AnimationCurve, Gradient and `[SerializeReference]` fields. A warning is logged once per type.
 - **In-memory log:** the server's op log lives in memory and isn't compacted. Restarting the server forgets it; snapshots and history arrive in milestone 4.
-- **No file sync yet:** scene files aren't synced (milestone 3), so everyone should start from the same copy of each scene.
 - **Diagnostics:** Window ▸ CoSync Diagnostics has **Dump Object Ids** and **Verbose Logging**. To log every op on the server, start it with `Logging__LogLevel__CoSync.Server=Debug`.
 
 ## Layout
@@ -33,7 +55,7 @@ Asset and script file sync arrives in milestone 3.
 |---|---|
 | `UnityPackage/` | The Editor package `com.cosync.editor` (Editor-only). `Editor/Protocol/` is the wire protocol, shared with the server. |
 | `Server/` | ASP.NET Core (.NET 10) WebSocket server. It compiles the protocol files from `UnityPackage/Editor/Protocol/`. |
-| `Server.Tests/` | xUnit tests for the hub and wire format (`dotnet test`). |
+| `Server.Tests/` | xUnit tests for the hub, file store, locks and wire format (`dotnet test`). |
 | `docker/` | Dockerfile + compose file that runs the server behind a Tailscale sidecar. |
 
 ## Run the server
@@ -87,9 +109,12 @@ Then open **Window ▸ CoSync**, enter the server URL and your access token, and
 3. Connect copy A with Alice's token and copy B with Bob's.
 4. Open the same saved scene in both and orbit the camera in one of them.
 
-## Security notes (milestone 1)
+## Security notes
 
 - Access tokens are 256-bit random values. The server stores only their SHA-256 hashes and compares them in constant time.
 - The server stamps every relayed message with the sender's identity, so clients can't impersonate each other. Messages are size-limited and rate-limited.
 - The window warns when you use plain `ws://` to a non-local host.
 - Tokens are kept in plain text in `UserSettings/CoSync.json` on the dev's machine. GitHub/Google sign-in replaces tokens in milestone 5.
+- File transfers (`/files/...`) need the same access token as a Bearer header. The server checks every uploaded chunk against its hash.
+- Both sides accept only relative paths under `Assets/`, `ProjectSettings/` and `Packages/`: no `..`, drive letters, backslashes or reserved Windows names. A broken or malicious peer can't write outside the project.
+- Project files are stored unencrypted on the server and on each machine. The encrypted cache and remote wipe arrive in milestone 5.
