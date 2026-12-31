@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using System.Net.WebSockets;
 using CoSync.Protocol;
 using CoSync.Server;
@@ -104,6 +105,16 @@ public sealed class HubTests(ServerFixture server) : IClassFixture<ServerFixture
         var error = await client.ReceiveAsync<Error>();
         Assert.Equal("unauthorized", error.Code);
         Assert.Null(await client.ReceiveAsync());
+    }
+
+    [Fact]
+    public async Task Kick_ends_the_session_with_a_reason_the_client_will_not_retry()
+    {
+        await using var bob = await server.ConnectAsync(ServerFixture.BobToken);
+        await bob.ReceiveAsync<Welcome>();
+        server.Factory.Services.GetRequiredService<Hub>().Kick("bob", "Removed.");
+        Assert.Equal("Removed.", (await bob.ReceiveUntilAsync<Error>(e => e.Code == "unauthorized")).Text);
+        Assert.Null(await bob.ReceiveAsync());
     }
 
     [Fact]

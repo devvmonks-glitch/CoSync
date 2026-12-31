@@ -1,6 +1,6 @@
 {
   "name": "com.cosync.editor",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "displayName": "CoSync",
   "description": "Real-time collaboration in the Unity Editor: see teammates in the Scene view and sync scenes, scripts, assets and settings live.",
   "unity": "6000.0"

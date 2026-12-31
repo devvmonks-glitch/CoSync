@@ -8,49 +8,47 @@ Real-time collaboration for the Unity 6 Editor: 2-5 people in the same project a
 
 **One person hosts the server. Everyone, host included, installs the Unity package.**
 
-### 1. Host: run the server (Windows)
+### 1. Host: open CoSync Host
 
-1. Download `CoSync-Server-win-x64.zip` from the [latest release](https://github.com/devvmonks-glitch/CoSync/releases/latest) and unzip it somewhere permanent. Nothing else needs installing.
-2. Open PowerShell in that folder and add each teammate. Each command prints a token once; send it to that person privately.
-   ```powershell
-   .\CoSync.Server.exe add-user Alice
-   ```
-3. Start the server and leave it running:
-   ```powershell
-   .\CoSync.Server.exe
-   ```
-   It prints a **fingerprint** (`AB:12:...`). Send that to everyone. `.\CoSync.Server.exe fingerprint` prints it again.
-4. If Windows Firewall asks, allow it. Otherwise, run this in PowerShell as administrator:
-   ```powershell
-   New-NetFirewallRule -DisplayName "CoSync" -Direction Inbound -Protocol TCP -LocalPort 27460 -Action Allow
-   ```
+1. Download `CoSync-Host.exe` from the [latest release](https://github.com/devvmonks-glitch/CoSync/releases/latest) and open it. There's nothing to install, and the server starts by itself.
+2. If it says Windows Firewall may be blocking teammates, click **Allow**.
+3. Check **How do teammates reach you?** It finds Radmin VPN, Tailscale and your local network by itself. A VPN such as Radmin is easiest and safest. For port forwarding, forward **TCP** 27460 on your router to this PC and click **Use my public IP**.
+4. Type your own name, leave **This is me** ticked and click **Add**. Your invite is copied.
+5. In Unity, [install the package](#2-everyone-install-the-unity-package) in the real project, then open **Window > CoSync** and click **Paste invite**. You connect first, because that uploads the project. Make a backup before you do.
+6. Add each teammate. Each time, a ready-to-send message with their invite is copied. Send it privately: an invite works like a password.
 
-Always start it from the same folder: users, the certificate and the synced files are in its `data` folder. Keep that folder private and back it up.
+Keep the window open while your team works. Lost an invite? Click **New invite** next to the name.
 
-### 2. Make the server reachable (pick one)
+### 2. Everyone: install the Unity package
 
-| How | What to do | Teammates' server address |
-|---|---|---|
-| **Radmin VPN** (or a similar VPN) | Everyone joins the same Radmin network. No port forwarding. | `wss://<host's Radmin IP>:27460/ws` |
-| **Port forwarding** | Forward **TCP** 27460 on the host's router to the host's PC. UDP isn't used. | `wss://<host's public IP>:27460/ws` |
-| **Same network** | Nothing. | `wss://<host's local IP>:27460/ws` |
-| **Tailscale + Docker** | See [Docker](#docker). | `wss://cosync.<your-tailnet>.ts.net/ws` |
+You need Unity 6 and [Git](https://git-scm.com/downloads). Everyone should use the same Unity version.
 
-The host connects to `wss://127.0.0.1:27460/ws`. A VPN is the safer choice, because a forwarded port can be reached by anyone on the internet.
+In Unity, open **Window > Package Manager > + > Install package from git URL** and paste:
 
-### 3. Everyone: install the Unity package
+```
+https://github.com/devvmonks-glitch/CoSync.git?path=/UnityPackage#v0.4.0
+```
 
-You need Unity 6 (6000.0 or newer) and [Git](https://git-scm.com/downloads). Everyone should use the same Unity version.
+### 3. Teammates: join
 
-1. In Unity, open **Window > Package Manager > + > Install package from git URL** and paste:
-   ```
-   https://github.com/devvmonks-glitch/CoSync.git?path=/UnityPackage#v0.3.0
-   ```
-2. Open **Window > CoSync**, then enter the server address, the fingerprint and your token.
-3. Click **Connect**. **The host connects first**, from the real project, which uploads it. Teammates then create a new Unity project, delete everything inside its `Assets` folder, connect, and download everything.
+1. Make a new Unity project, delete everything inside its `Assets` folder, and install the package.
+2. Copy the whole message the host sent you.
+3. Open **Window > CoSync** and click **Paste invite**. The project downloads.
 
 Don't connect an unrelated project: its files would be uploaded and mixed in with the team's.
 
+### Without the app
+
+`CoSync-Server-win-x64.zip` in the release is the same server for the command line, and [Docker](#docker) works on Linux. Both print a fingerprint and tokens instead of invites. Enter them in Unity under **Window > CoSync > Settings > Advanced**, with `wss://<address>:27460/ws` as the server.
+
+```powershell
+.\CoSync.Server.exe add-user Alice
+```
+```powershell
+.\CoSync.Server.exe
+```
+
+The app uses the command-line server's `data` folder if it's next to the exe. Otherwise it keeps its data in `%LOCALAPPDATA%\CoSync\data`.
 ## What it does
 
 **Presence:**
@@ -107,6 +105,7 @@ Don't connect an unrelated project: its files would be uploaded and mixed in wit
 |---|---|
 | `UnityPackage/` | The Editor package `com.cosync.editor` (Editor-only). `Editor/Protocol/` is the wire protocol, shared with the server. |
 | `Server/` | ASP.NET Core (.NET 10) WebSocket server. It compiles the protocol files from `UnityPackage/Editor/Protocol/`. |
+| `HostApp/` | The CoSync Host window for Windows (WPF). Runs the server from `Server/` inside the app. |
 | `Server.Tests/` | xUnit tests for the hub, file store, locks and wire format (`dotnet test`). |
 | `docker/` | Dockerfile + compose files: behind a Tailscale sidecar, or on a published port. |
 
@@ -179,6 +178,7 @@ CoSync settings are saved per project in `UserSettings/CoSync.json`, which isn't
 
 - Access tokens are 256-bit random values. The server stores only their SHA-256 hashes and compares them in constant time.
 - The server stamps every relayed message with the sender's identity, so clients can't impersonate each other. Messages are size-limited and rate-limited.
+- An invite code holds the server address, the certificate fingerprint and that person's access token. It isn't encrypted, so treat it like a password.
 - The server makes its own TLS certificate on first start, and the Unity package accepts it only if it matches the fingerprint you entered. Get the fingerprint from the host directly. The certificate's private key is in `data/tls`.
 - The server refuses to listen on plain `http://` except on the local machine, and the window warns when you use plain `ws://` to another one.
 - Tokens are kept in plain text in `UserSettings/CoSync.json` on the dev's machine. GitHub/Google sign-in replaces tokens in milestone 5.

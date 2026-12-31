@@ -19,6 +19,9 @@ namespace CoSync.Editor
         Button connectButton;
         Label statusLabel;
         Label warningLabel;
+        VisualElement setupPanel;
+        Label setupText;
+        Label inviteError;
         VisualElement usersList;
         Label filesStatus;
         ProgressBar filesProgress;
@@ -47,22 +50,42 @@ namespace CoSync.Editor
             root.style.paddingLeft = root.style.paddingRight = 6;
             root.style.paddingTop = root.style.paddingBottom = 6;
 
-            var connection = new Foldout { text = "Connection", value = string.IsNullOrEmpty(settings.token) };
+            setupPanel = new VisualElement();
+            setupPanel.style.flexShrink = 0;
+            setupPanel.style.marginBottom = 6;
+            setupText = new Label();
+            setupText.style.whiteSpace = WhiteSpace.Normal;
+            setupPanel.Add(setupText);
+            var pasteButton = new Button(PasteInvite) { text = "Paste invite", tooltip = "Copy the invite the host sent you, then click here." };
+            pasteButton.style.height = 30;
+            pasteButton.style.marginTop = 4;
+            setupPanel.Add(pasteButton);
+            inviteError = new Label();
+            inviteError.style.color = new Color(1f, 0.7f, 0.2f);
+            inviteError.style.whiteSpace = WhiteSpace.Normal;
+            inviteError.style.display = DisplayStyle.None;
+            setupPanel.Add(inviteError);
+            root.Add(setupPanel);
+
+            var connection = new Foldout { text = "Settings", value = false };
+            connection.style.flexShrink = 0;
+            var advanced = new Foldout { text = "Advanced: enter connection details by hand", value = false };
             urlField = new TextField("Server") { value = settings.serverUrl };
             urlField.RegisterValueChangedCallback(e => { settings.serverUrl = e.newValue.Trim(); settings.Save(); Refresh(); });
             fingerprintField = new TextField("Fingerprint") { value = settings.serverFingerprint, tooltip = "The SHA-256 fingerprint the server prints when it starts. Needed for a self-hosted (port-forwarded) server; leave empty for Tailscale." };
             fingerprintField.RegisterValueChangedCallback(e => { settings.serverFingerprint = e.newValue.Trim(); settings.Save(); Refresh(); });
             tokenField = new TextField("Access token") { value = settings.token, isPasswordField = true };
-            tokenField.RegisterValueChangedCallback(e => { settings.token = e.newValue.Trim(); settings.Save(); });
-            colorField = new ColorField("Color") { value = settings.color, showAlpha = false, tooltip = "Applies on next connect. The server picks another color if someone already has this one." };
+            tokenField.RegisterValueChangedCallback(e => { settings.token = e.newValue.Trim(); settings.Save(); Refresh(); });
+            colorField = new ColorField("Your color") { value = settings.color, showAlpha = false, tooltip = "Applies on next connect. The server picks another color if someone already has this one." };
             colorField.RegisterValueChangedCallback(e => { settings.color = e.newValue; settings.Save(); });
             autoConnectToggle = new Toggle("Connect on startup") { value = settings.autoConnect };
             autoConnectToggle.RegisterValueChangedCallback(e => { settings.autoConnect = e.newValue; settings.Save(); });
-            connection.Add(urlField);
-            connection.Add(fingerprintField);
-            connection.Add(tokenField);
             connection.Add(colorField);
             connection.Add(autoConnectToggle);
+            advanced.Add(urlField);
+            advanced.Add(fingerprintField);
+            advanced.Add(tokenField);
+            connection.Add(advanced);
             root.Add(connection);
 
             warningLabel = new Label("Plain ws:// to another machine is unencrypted. Use wss:// (your server address or the Tailscale one).");
@@ -150,6 +173,40 @@ namespace CoSync.Editor
             CoSyncClient.Changed -= Refresh;
         }
 
+        void PasteInvite()
+        {
+            if (!Protocol.Invite.TryParse(EditorGUIUtility.systemCopyBuffer, out var invite))
+            {
+                inviteError.text = "There's no complete invite on the clipboard. Copy the whole message the host sent you, then click Paste invite again.";
+                inviteError.style.display = DisplayStyle.Flex;
+                return;
+            }
+            inviteError.style.display = DisplayStyle.None;
+
+            // Syncing is two-way from the first second, so connecting the wrong project mixes it into the team's.
+            bool host = System.Uri.TryCreate(invite.Url, System.UriKind.Absolute, out var uri) && uri.IsLoopback;
+            var message = host
+                ? $"\"{Application.productName}\" will be uploaded to the CoSync server on this PC and shared with everyone you invite.\n\nMake a backup of the project first. CoSync can't undo changes yet."
+                : $"The team's project will be downloaded into \"{Application.productName}\".\n\nUse a new project with an empty Assets folder. Any other files in it will be shared with the team.";
+            if (!EditorUtility.DisplayDialog("Connect this project?", message, "Connect", "Cancel")) return;
+            UseInvite(invite);
+        }
+
+        void UseInvite(Protocol.Invite invite)
+        {
+            if (CoSyncClient.WantsConnection) CoSyncClient.Disconnect();
+            var settings = CoSyncSettings.Instance;
+            settings.serverUrl = invite.Url;
+            settings.serverFingerprint = invite.Fingerprint;
+            settings.token = invite.Token;
+            settings.Save();
+            urlField.SetValueWithoutNotify(invite.Url);
+            fingerprintField.SetValueWithoutNotify(invite.Fingerprint);
+            tokenField.SetValueWithoutNotify(invite.Token);
+            CoSyncClient.Connect();
+            Refresh();
+        }
+
         void ToggleConnection()
         {
             if (CoSyncClient.WantsConnection) CoSyncClient.Disconnect();
@@ -173,7 +230,15 @@ namespace CoSync.Editor
             bool connected = CoSyncClient.State == ConnectionState.Connected;
             connectButton.text = active ? "Disconnect" : "Connect";
             statusLabel.text = CoSyncClient.Status;
+            bool setUp = !string.IsNullOrEmpty(CoSyncSettings.Instance.token);
+            connectButton.style.display = setUp ? DisplayStyle.Flex : DisplayStyle.None;
+            statusLabel.style.display = setUp ? DisplayStyle.Flex : DisplayStyle.None;
+            setupPanel.style.display = active ? DisplayStyle.None : DisplayStyle.Flex;
+            setupText.text = setUp
+                ? "Got a new invite? Copy it and paste it here."
+                : "Welcome to CoSync! Copy the invite the host sent you, then click the button. Hosting? Make your invite in the CoSync Host app.";
             urlField.SetEnabled(!active);
+            fingerprintField.SetEnabled(!active);
             tokenField.SetEnabled(!active);
             warningLabel.style.display = CoSyncClient.IsInsecureRemote(urlField.value) ? DisplayStyle.Flex : DisplayStyle.None;
             chatInput.SetEnabled(connected);

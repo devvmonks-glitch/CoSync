@@ -514,6 +514,16 @@ public sealed class Hub : IDisposable
 
     public bool IsOnline(string name) => sessions.Values.Any(s => s.Name == name);
 
+    /// <summary>Who is connected and the scene each one is in ("" for none).</summary>
+    public IReadOnlyList<(string Name, string Scene)> Online() => sessions.Values.Select(s => (s.Name, s.SceneName)).ToList();
+
+    /// <summary>Ends a user's open session, for when their access was removed. Their client doesn't retry.</summary>
+    public void Kick(string name, string reason)
+    {
+        foreach (var s in sessions.Values.Where(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)))
+            s.Kick(new Error { Code = "unauthorized", Text = reason });
+    }
+
     /// <summary>Test hook: which user holds a file lock (null = nobody).</summary>
     internal string? FileLockOwner(string path)
     {

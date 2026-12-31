@@ -1,4 +1,7 @@
 <Solution>
+  <Folder Name="/HostApp/">
+    <Project Path="HostApp/CoSync.Host.csproj" />
+  </Folder>
   <Folder Name="/Server.Tests/">
     <Project Path="Server.Tests/CoSync.Server.Tests.csproj" />
   </Folder>

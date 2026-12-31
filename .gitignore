@@ -7,3 +7,6 @@ obj/
 # Server data (users.json holds token hashes) and Tailscale secrets
 Server/data/
 docker/.env
+
+# Built apps
+publish/
