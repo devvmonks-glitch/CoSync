@@ -1,8 +1,8 @@
-# CoSync server, reachable ONLY inside your tailnet.
+# CoSync server, reachable ONLY inside your tailnet. (To expose it on a forwarded port instead, use compose.public.yaml.)
 #
-# The server shares the Tailscale container's network namespace and listens on 127.0.0.1:8080,
+# The server shares the Tailscale container's network namespace and listens on 127.0.0.1:27460,
 # so it has no published ports. Tailscale Serve terminates HTTPS with your tailnet's certificate
-# and proxies https://cosync.<tailnet>.ts.net -> 127.0.0.1:8080.
+# and proxies https://cosync.<tailnet>.ts.net -> 127.0.0.1:27460.
 #
 #   cp .env.example .env      # then paste a Tailscale auth key into .env
 #   docker compose up -d --build
@@ -31,6 +31,8 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
     network_mode: service:tailscale
+    environment:
+      Urls: http://127.0.0.1:27460
     depends_on:
       - tailscale
     volumes:

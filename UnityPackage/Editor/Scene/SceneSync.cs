@@ -7,6 +7,11 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
+#if UNITY_6000_5_OR_NEWER
+using ObjectId = UnityEngine.EntityId;
+#else
+using ObjectId = System.Int32;
+#endif
 
 namespace CoSync.Editor
 {
@@ -38,20 +43,20 @@ namespace CoSync.Editor
         }
 
         // Local changes waiting for the next flush (instance ids).
-        static readonly HashSet<int> dirtyProps = new HashSet<int>();
-        static readonly HashSet<int> dirtyStructure = new HashSet<int>();
-        static readonly HashSet<int> dirtyParent = new HashSet<int>();
-        static readonly HashSet<int> createdRoots = new HashSet<int>();
-        static readonly HashSet<int> changedHierarchies = new HashSet<int>();
-        static readonly Dictionary<int, (string guid, string scene)> destroyed = new Dictionary<int, (string, string)>();
+        static readonly HashSet<ObjectId> dirtyProps = new HashSet<ObjectId>();
+        static readonly HashSet<ObjectId> dirtyStructure = new HashSet<ObjectId>();
+        static readonly HashSet<ObjectId> dirtyParent = new HashSet<ObjectId>();
+        static readonly HashSet<ObjectId> createdRoots = new HashSet<ObjectId>();
+        static readonly HashSet<ObjectId> changedHierarchies = new HashSet<ObjectId>();
+        static readonly Dictionary<ObjectId, (string guid, string scene)> destroyed = new Dictionary<ObjectId, (string, string)>();
 
         // Last synced state, keyed by instance id of the GameObject or Component.
-        static readonly Dictionary<int, PropSnapshot> propSnapshots = new Dictionary<int, PropSnapshot>();
-        static readonly Dictionary<int, StructSnapshot> structSnapshots = new Dictionary<int, StructSnapshot>();
+        static readonly Dictionary<ObjectId, PropSnapshot> propSnapshots = new Dictionary<ObjectId, PropSnapshot>();
+        static readonly Dictionary<ObjectId, StructSnapshot> structSnapshots = new Dictionary<ObjectId, StructSnapshot>();
 
         // Objects we created while applying remote ops; their creation events must not be sent back.
         // (Snapshots can't tell us this: selecting a brand-new object snapshots it before it's ever sent.)
-        static readonly HashSet<int> remoteCreated = new HashSet<int>();
+        static readonly HashSet<ObjectId> remoteCreated = new HashSet<ObjectId>();
 
         // Highest server seq applied per open scene, and the seq baked into each scene file at its last save.
         static Dictionary<string, long> cursors = new Dictionary<string, long>();
@@ -124,8 +129,8 @@ namespace CoSync.Editor
                     foreach (var t in root.GetComponentsInChildren<Transform>(true))
                     {
                         var go = t.gameObject;
-                        if (structSnapshots.ContainsKey(go.GetInstanceID())) continue;
-                        structSnapshots[go.GetInstanceID()] = new StructSnapshot
+                        if (structSnapshots.ContainsKey(go.Id())) continue;
+                        structSnapshots[go.Id()] = new StructSnapshot
                         {
                             ParentGuid = ParentGuid(go),
                             SiblingIndex = t.GetSiblingIndex(),
@@ -201,38 +206,38 @@ namespace CoSync.Editor
                 {
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                         stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var props);
-                        dirtyProps.Add(props.instanceId);
+                        dirtyProps.Add(props.Id());
                         break;
                     case ObjectChangeKind.CreateGameObjectHierarchy:
                         stream.GetCreateGameObjectHierarchyEvent(i, out var create);
-                        createdRoots.Add(create.instanceId);
+                        createdRoots.Add(create.Id());
                         break;
                     case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
                         stream.GetChangeGameObjectStructureHierarchyEvent(i, out var hierarchy);
-                        changedHierarchies.Add(hierarchy.instanceId);
+                        changedHierarchies.Add(hierarchy.Id());
                         break;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         stream.GetChangeGameObjectStructureEvent(i, out var structure);
-                        dirtyStructure.Add(structure.instanceId);
+                        dirtyStructure.Add(structure.Id());
                         break;
                     case ObjectChangeKind.ChangeGameObjectParent:
                         stream.GetChangeGameObjectParentEvent(i, out var parent);
-                        dirtyParent.Add(parent.instanceId);
+                        dirtyParent.Add(parent.Id());
                         break;
                     case ObjectChangeKind.ChangeChildrenOrder:
                         stream.GetChangeChildrenOrderEvent(i, out var children);
-                        if (EditorUtility.InstanceIDToObject(children.instanceId) is GameObject p)
-                            foreach (Transform child in p.transform) dirtyParent.Add(child.gameObject.GetInstanceID());
+                        if (ObjectIds.Find(children.Id()) is GameObject p)
+                            foreach (Transform child in p.transform) dirtyParent.Add(child.gameObject.Id());
                         break;
                     case ObjectChangeKind.ChangeRootOrder:
                         stream.GetChangeRootOrderEvent(i, out var roots);
                         if (roots.scene.IsValid() && roots.scene.isLoaded)
-                            foreach (var root in roots.scene.GetRootGameObjects()) dirtyParent.Add(root.GetInstanceID());
+                            foreach (var root in roots.scene.GetRootGameObjects()) dirtyParent.Add(root.Id());
                         break;
                     case ObjectChangeKind.DestroyGameObjectHierarchy:
                         stream.GetDestroyGameObjectHierarchyEvent(i, out var destroy);
-                        if (SyncIds.TryPeek(destroy.instanceId, out var guid))
-                            destroyed[destroy.instanceId] = (guid, SyncIds.SceneGuid(destroy.scene));
+                        if (SyncIds.TryPeek(destroy.Id(), out var guid))
+                            destroyed[destroy.Id()] = (guid, SyncIds.SceneGuid(destroy.scene));
                         break;
                 }
             }
@@ -281,7 +286,7 @@ namespace CoSync.Editor
             }
             foreach (var id in Take(dirtyProps))
             {
-                var target = EditorUtility.InstanceIDToObject(id);
+                var target = ObjectIds.Find(id);
                 if (target is SyncIdentity) continue;
                 var go = target as GameObject ?? (target as Component)?.gameObject;
                 if (SyncIds.IsSyncable(go)) DiffProperties(go, target, OpsFor(go));
@@ -351,7 +356,7 @@ namespace CoSync.Editor
 
             void Visit(GameObject go)
             {
-                int id = go.GetInstanceID();
+                ObjectId id = go.Id();
                 bool fresh = isNew ? !remoteCreated.Remove(id) : !structSnapshots.ContainsKey(id);
                 if (!fresh)
                 {
@@ -403,7 +408,7 @@ namespace CoSync.Editor
 
         static void DiffStructure(GameObject go, List<SceneOp> ops)
         {
-            int id = go.GetInstanceID();
+            ObjectId id = go.Id();
             var components = PropertyCodec.SyncedComponents(go);
             var keys = new List<string>();
             foreach (var c in components) keys.Add(PropertyCodec.ComponentKey(c));
@@ -433,7 +438,7 @@ namespace CoSync.Editor
 
         static void DiffParent(GameObject go, List<SceneOp> ops)
         {
-            int id = go.GetInstanceID();
+            ObjectId id = go.Id();
             var parent = ParentGuid(go);
             int sibling = go.transform.GetSiblingIndex();
             if (!structSnapshots.TryGetValue(id, out var snap))
@@ -467,7 +472,7 @@ namespace CoSync.Editor
         static void DiffProperties(GameObject go, Object target, List<SceneOp> ops)
         {
             var current = PropertyCodec.ReadAll(target);
-            int id = target.GetInstanceID();
+            ObjectId id = target.Id();
             List<PropEntry> changed;
             if (propSnapshots.TryGetValue(id, out var snap))
             {
@@ -536,7 +541,7 @@ namespace CoSync.Editor
                         foreach (var t in go.GetComponentsInChildren<Transform>(true))
                         {
                             touched.Add(t.gameObject);
-                            remoteCreated.Add(t.gameObject.GetInstanceID());
+                            remoteCreated.Add(t.gameObject.Id());
                         }
                     }
                     ApplyParent(go, op.State.ParentGuid, op.State.SiblingIndex, scene);
@@ -563,7 +568,7 @@ namespace CoSync.Editor
                         case OpKind.Destroy:
                             if (go == null) return;
                             touched.Remove(go);
-                            SyncIds.Forget(go.GetInstanceID());
+                            SyncIds.Forget(go.Id());
                             Object.DestroyImmediate(go);
                             break;
                         case OpKind.SetParent:
@@ -695,32 +700,32 @@ namespace CoSync.Editor
         /// <summary>Records an object's current state as synced, so only later edits are sent.</summary>
         public static void Snapshot(GameObject go)
         {
-            structSnapshots[go.GetInstanceID()] = new StructSnapshot
+            structSnapshots[go.Id()] = new StructSnapshot
             {
                 ParentGuid = ParentGuid(go),
                 SiblingIndex = go.transform.GetSiblingIndex(),
                 ComponentKeys = ComponentKeys(go),
             };
-            propSnapshots[go.GetInstanceID()] = ToSnapshot(PropertyCodec.ReadAll(go));
+            propSnapshots[go.Id()] = ToSnapshot(PropertyCodec.ReadAll(go));
             foreach (var c in PropertyCodec.SyncedComponents(go))
-                propSnapshots[c.GetInstanceID()] = ToSnapshot(PropertyCodec.ReadAll(c));
+                propSnapshots[c.Id()] = ToSnapshot(PropertyCodec.ReadAll(c));
         }
 
         static void RevertProperties(GameObject go)
         {
-            if (propSnapshots.TryGetValue(go.GetInstanceID(), out var goSnap)) PropertyCodec.ApplyAll(go, goSnap.List);
+            if (propSnapshots.TryGetValue(go.Id(), out var goSnap)) PropertyCodec.ApplyAll(go, goSnap.List);
             foreach (var c in PropertyCodec.SyncedComponents(go))
             {
-                if (propSnapshots.TryGetValue(c.GetInstanceID(), out var snap)) PropertyCodec.ApplyAll(c, snap.List);
+                if (propSnapshots.TryGetValue(c.Id(), out var snap)) PropertyCodec.ApplyAll(c, snap.List);
             }
         }
 
 
         // ---------------- Helpers ----------------
 
-        static GameObject GameObjectFor(int instanceId)
+        static GameObject GameObjectFor(ObjectId instanceId)
         {
-            var o = EditorUtility.InstanceIDToObject(instanceId);
+            var o = ObjectIds.Find(instanceId);
             return o as GameObject ?? (o as Component)?.gameObject;
         }
 
@@ -735,9 +740,9 @@ namespace CoSync.Editor
             return new PropSnapshot { List = entries, ByPath = byPath };
         }
 
-        static List<int> Take(HashSet<int> set)
+        static List<ObjectId> Take(HashSet<ObjectId> set)
         {
-            var list = new List<int>(set);
+            var list = new List<ObjectId>(set);
             set.Clear();
             return list;
         }

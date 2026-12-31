@@ -7,6 +7,11 @@ using UnityEditor;
 using UnityEditor.Callbacks;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+#if UNITY_6000_5_OR_NEWER
+using ObjectId = UnityEngine.EntityId;
+#else
+using ObjectId = System.Int32;
+#endif
 
 namespace CoSync.Editor
 {
@@ -162,7 +167,7 @@ namespace CoSync.Editor
         // ---- Unity hooks ----
 
         [OnOpenAsset(0)]
-        static bool OnOpenAsset(int instanceId, int line)
+        static bool OnOpenAsset(ObjectId instanceId, int line)
         {
             var path = AssetDatabase.GetAssetPath(instanceId);
             if (string.IsNullOrEmpty(path) || !TextExtensions.Contains(Path.GetExtension(path).ToLowerInvariant())) return false;

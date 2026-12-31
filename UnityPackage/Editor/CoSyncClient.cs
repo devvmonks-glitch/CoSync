@@ -90,7 +90,7 @@ namespace CoSync.Editor
 
         sealed class Connection
         {
-            public readonly ClientWebSocket Socket = new ClientWebSocket();
+            public volatile WebSocket Socket; // Null until connected.
             public readonly CancellationTokenSource Cts = new CancellationTokenSource();
             public readonly ConcurrentQueue<byte[]> Outbox = new ConcurrentQueue<byte[]>();
             public readonly SemaphoreSlim OutboxSignal = new SemaphoreSlim(0);
@@ -159,7 +159,6 @@ namespace CoSync.Editor
             }
 
             var c = new Connection();
-            c.Socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
             current = c;
             State = ConnectionState.Connecting;
             SetStatus($"Connecting to {uri.Host}…");
@@ -170,10 +169,11 @@ namespace CoSync.Editor
                 Token = settings.token.Trim(),
                 PreferredColor = ColorUtil.ToRgb(settings.color),
             });
-            Task.Run(() => RunAsync(c, uri, hello));
+            var pin = settings.serverFingerprint;
+            Task.Run(() => RunAsync(c, uri, pin, hello));
         }
 
-        static async Task RunAsync(Connection c, Uri uri, byte[] hello)
+        static async Task RunAsync(Connection c, Uri uri, string pin, byte[] hello)
         {
             string error = null;
             var ct = c.Cts.Token;
@@ -182,7 +182,12 @@ namespace CoSync.Editor
                 using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
                     timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                    await c.Socket.ConnectAsync(uri, timeout.Token);
+                    c.Socket = await CertPinning.ConnectAsync(uri, pin, timeout.Token);
+                }
+                if (ct.IsCancellationRequested) // Torn down before Teardown could see the socket.
+                {
+                    c.Socket.Dispose();
+                    return;
                 }
                 await c.Socket.SendAsync(new ArraySegment<byte>(hello), WebSocketMessageType.Binary, true, ct);
                 _ = SendLoopAsync(c);
@@ -205,9 +210,19 @@ namespace CoSync.Editor
             }
             catch (Exception e)
             {
-                error = e is OperationCanceledException ? "timed out" : (e.InnerException ?? e).Message;
+                error = e is OperationCanceledException ? "timed out" : IsCertificateError(e) ? "the server's certificate is not trusted. Paste the fingerprint the server prints on start into Fingerprint." : (e.InnerException ?? e).Message;
             }
             mainThread.Enqueue(() => { if (c == current) OnConnectionLost(c, error); });
+        }
+
+        static bool IsCertificateError(Exception e)
+        {
+            for (; e != null; e = e.InnerException)
+            {
+                if (e is System.Security.Authentication.AuthenticationException) return true;
+                if (e.Message.IndexOf("certificate", StringComparison.OrdinalIgnoreCase) >= 0 || e.Message.Contains("X509VERIFY")) return true;
+            }
+            return false;
         }
 
         static async Task SendLoopAsync(Connection c)
@@ -381,8 +396,8 @@ namespace CoSync.Editor
             if (c != null)
             {
                 try { c.Cts.Cancel(); } catch (ObjectDisposedException) { }
-                try { c.Socket.Abort(); } catch (Exception) { }
-                c.Socket.Dispose();
+                try { c.Socket?.Abort(); } catch (Exception) { }
+                c.Socket?.Dispose();
             }
             bool changed = State != ConnectionState.Disconnected || Users.Count > 0;
             State = ConnectionState.Disconnected;

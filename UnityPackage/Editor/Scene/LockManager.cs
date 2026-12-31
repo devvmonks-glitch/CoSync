@@ -3,6 +3,11 @@ using System.Linq;
 using CoSync.Protocol;
 using UnityEditor;
 using UnityEngine;
+#if UNITY_6000_5_OR_NEWER
+using ObjectId = UnityEngine.EntityId;
+#else
+using ObjectId = System.Int32;
+#endif
 
 namespace CoSync.Editor
 {
@@ -19,7 +24,11 @@ namespace CoSync.Editor
         static LockManager()
         {
             Selection.selectionChanged += RequestForSelection;
+#if UNITY_6000_5_OR_NEWER
+            EditorApplication.hierarchyWindowItemByEntityIdOnGUI += OnHierarchyItemGUI;
+#else
             EditorApplication.hierarchyWindowItemOnGUI += OnHierarchyItemGUI;
+#endif
             SceneView.duringSceneGui += OnSceneGUI;
         }
 
@@ -81,7 +90,7 @@ namespace CoSync.Editor
             SceneView.RepaintAll();
         }
 
-        static void OnHierarchyItemGUI(int instanceId, Rect row)
+        static void OnHierarchyItemGUI(ObjectId instanceId, Rect row)
         {
             if (owners.Count == 0 || !SyncIds.TryPeek(instanceId, out var guid) || !LockedByOther(guid, out var owner)) return;
 

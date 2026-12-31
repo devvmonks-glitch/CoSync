@@ -18,9 +18,9 @@ namespace CoSync.Editor
 
         readonly HttpClient http;
 
-        public FileTransfer(Uri baseUri, string token)
+        public FileTransfer(Uri baseUri, string token, string pin)
         {
-            http = new HttpClient { BaseAddress = baseUri, Timeout = TimeSpan.FromMinutes(5) };
+            http = new HttpClient(CertPinning.CreateHandler(pin)) { BaseAddress = baseUri, Timeout = TimeSpan.FromMinutes(5) };
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         }
 

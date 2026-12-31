@@ -111,7 +111,7 @@ namespace CoSync.Editor
                 return;
             }
             var settings = CoSyncSettings.Instance;
-            transfer = new FileTransfer(FileTransfer.BaseUriFor(settings.serverUrl), settings.token.Trim());
+            transfer = new FileTransfer(FileTransfer.BaseUriFor(settings.serverUrl), settings.token.Trim(), settings.serverFingerprint);
             lock (gate) fetchSince = state.MirrorSeq;
             needManifest = true;
             needScan = true;

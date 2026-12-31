@@ -13,7 +13,9 @@ namespace CoSync.Editor
     {
         const string FilePath = "UserSettings/CoSync.json";
 
-        public string serverUrl = "ws://127.0.0.1:8080/ws";
+        public string serverUrl = "wss://127.0.0.1:27460/ws";
+        /// <summary>SHA-256 of a self-hosted server's certificate. Empty means only certificate-authority-signed servers are trusted.</summary>
+        public string serverFingerprint = "";
         public string token = "";
         public Color color = new Color(0.26f, 0.39f, 0.85f);
         public bool autoConnect;

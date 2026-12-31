@@ -1,13 +1,65 @@
 # CoSync
 
-Real-time collaboration for the Unity 6 Editor. **Milestone 1** delivers presence:
+Real-time collaboration for the Unity 6 Editor: 2-5 people in the same project at once, seeing each other in the Scene view, with objects, scripts, assets and settings syncing live through a server you host yourself.
 
+> **Early version.** Keep a backup or a Git commit of your project before connecting it. CoSync has no rollback yet.
+
+## Quick start
+
+**One person hosts the server. Everyone, host included, installs the Unity package.**
+
+### 1. Host: run the server (Windows)
+
+1. Download `CoSync-Server-win-x64.zip` from the [latest release](https://github.com/devvmonks-glitch/CoSync/releases/latest) and unzip it somewhere permanent. Nothing else needs installing.
+2. Open PowerShell in that folder and add each teammate. Each command prints a token once; send it to that person privately.
+   ```powershell
+   .\CoSync.Server.exe add-user Alice
+   ```
+3. Start the server and leave it running:
+   ```powershell
+   .\CoSync.Server.exe
+   ```
+   It prints a **fingerprint** (`AB:12:...`). Send that to everyone. `.\CoSync.Server.exe fingerprint` prints it again.
+4. If Windows Firewall asks, allow it. Otherwise, run this in PowerShell as administrator:
+   ```powershell
+   New-NetFirewallRule -DisplayName "CoSync" -Direction Inbound -Protocol TCP -LocalPort 27460 -Action Allow
+   ```
+
+Always start it from the same folder: users, the certificate and the synced files are in its `data` folder. Keep that folder private and back it up.
+
+### 2. Make the server reachable (pick one)
+
+| How | What to do | Teammates' server address |
+|---|---|---|
+| **Radmin VPN** (or a similar VPN) | Everyone joins the same Radmin network. No port forwarding. | `wss://<host's Radmin IP>:27460/ws` |
+| **Port forwarding** | Forward **TCP** 27460 on the host's router to the host's PC. UDP isn't used. | `wss://<host's public IP>:27460/ws` |
+| **Same network** | Nothing. | `wss://<host's local IP>:27460/ws` |
+| **Tailscale + Docker** | See [Docker](#docker). | `wss://cosync.<your-tailnet>.ts.net/ws` |
+
+The host connects to `wss://127.0.0.1:27460/ws`. A VPN is the safer choice, because a forwarded port can be reached by anyone on the internet.
+
+### 3. Everyone: install the Unity package
+
+You need Unity 6 (6000.0 or newer) and [Git](https://git-scm.com/downloads). Everyone should use the same Unity version.
+
+1. In Unity, open **Window > Package Manager > + > Install package from git URL** and paste:
+   ```
+   https://github.com/devvmonks-glitch/CoSync.git?path=/UnityPackage#v0.3.0
+   ```
+2. Open **Window > CoSync**, then enter the server address, the fingerprint and your token.
+3. Click **Connect**. **The host connects first**, from the real project, which uploads it. Teammates then create a new Unity project, delete everything inside its `Assets` folder, connect, and download everything.
+
+Don't connect an unrelated project: its files would be uploaded and mixed in with the team's.
+
+## What it does
+
+**Presence:**
 - Teammates appear in your Scene view as colored camera gizmos with name tags (only when you're in the same saved scene).
 - **Window ▸ CoSync** shows who is online and which scene they're in. Use **Jump** to move to someone's view, or **Follow** to stay glued to their camera (orbit or scroll to stop).
 - Team chat.
 - **Shift+G** over the Scene view drops a ping marker that everyone in that scene sees for 5 seconds. You can rebind it under Edit ▸ Shortcuts ▸ CoSync.
 
-**Milestone 2** adds live scene sync:
+**Live scene sync:**
 
 - **What syncs:** creating, deleting, renaming, moving and reparenting objects, adding and removing components, and any serialized field. References to assets and to other scene objects are included.
 - **Locks:** selecting an object locks it. Others see it outlined in your color in the Scene view and tagged in the Hierarchy.
@@ -17,7 +69,7 @@ Real-time collaboration for the Unity 6 Editor. **Milestone 1** delivers presenc
 - **Play Mode:** changes teammates make while you're in Play Mode are applied when you return to Edit Mode.
 - **Late joiners:** the server keeps an op log per scene. Opening a scene replays everything since your last save of it, and every op is safe to replay.
 
-**Milestone 3** adds file sync:
+**File sync:**
 
 - **What syncs:** everything under `Assets/` and `ProjectSettings/`, `Packages/manifest.json` and `packages-lock.json`, and packages embedded in the project's `Packages/` folder, `.meta` files included.
   - Packages referenced from elsewhere (registry, git, `file:`) aren't synced. Their entry in the manifest is.
@@ -36,13 +88,13 @@ Real-time collaboration for the Unity 6 Editor. **Milestone 1** delivers presenc
   - The CoSync window lists your locks with **Release** buttons.
 - **Server storage:** chunks are stored in `DATA_DIR/files/blobs`. The file list is an append-only journal in `DATA_DIR/files/manifest.journal`, replayed and compacted on startup, so it survives restarts (unlike the scene op log).
 
-### Known limitations (milestone 3)
+### Known limitations: file sync
 
 - **Project settings** are written to disk, but Unity doesn't reload every settings file while running. Restart Unity after a teammate changes them (the CoSync window says so). If you change the same setting before restarting, Unity's in-memory copy can overwrite theirs.
 - **Deleted files can come back:** a teammate who joins with an old copy of the project re-uploads files that were deleted while they were away.
 - **Long paths:** keep projects out of deeply nested folders. Unity's file APIs still stop at Windows' 260-character path limit.
 
-### Known limitations (milestone 2)
+### Known limitations: scene sync
 
 - **Background Editors:** a Unity Editor in the background barely updates, so teammates' changes appear when you switch back to it.
 - **Not synced yet:** AnimationCurve, Gradient and `[SerializeReference]` fields. A warning is logged once per type.
@@ -56,11 +108,11 @@ Real-time collaboration for the Unity 6 Editor. **Milestone 1** delivers presenc
 | `UnityPackage/` | The Editor package `com.cosync.editor` (Editor-only). `Editor/Protocol/` is the wire protocol, shared with the server. |
 | `Server/` | ASP.NET Core (.NET 10) WebSocket server. It compiles the protocol files from `UnityPackage/Editor/Protocol/`. |
 | `Server.Tests/` | xUnit tests for the hub, file store, locks and wire format (`dotnet test`). |
-| `docker/` | Dockerfile + compose file that runs the server behind a Tailscale sidecar. |
+| `docker/` | Dockerfile + compose files: behind a Tailscale sidecar, or on a published port. |
 
-## Run the server
+## Docker
 
-### Production: Docker + Tailscale (reachable only inside your tailnet)
+### With Tailscale (reachable only inside your tailnet)
 
 1. In the Tailscale admin console, create an auth key and enable HTTPS certificates for your tailnet (DNS ▸ HTTPS Certificates).
 2. Set up the key and start the containers:
@@ -79,10 +131,26 @@ Real-time collaboration for the Unity 6 Editor. **Milestone 1** delivers presenc
    `remove-user NAME` revokes a token and `list-users` lists accounts. Removing a user blocks their next connection. It does not kick a session that is already open.
 4. Teammates connect to `wss://cosync.<your-tailnet>.ts.net/ws`.
 
-The server has no published ports. It listens on `127.0.0.1:8080` inside the Tailscale container's network, and Tailscale Serve provides HTTPS. Restrict who can reach it with your tailnet ACLs.
+The server has no published ports. It listens on `127.0.0.1:27460` inside the Tailscale container's network, and Tailscale Serve provides HTTPS. Restrict who can reach it with your tailnet ACLs.
 
-### Local development
+Leave **Fingerprint** empty in this setup: Tailscale provides a real certificate.
 
+### On a published port
+
+```bash
+cd docker
+docker compose -f compose.public.yaml up -d --build
+```
+```bash
+docker compose -f compose.public.yaml run --rm cosync add-user Alice
+```
+```bash
+docker compose -f compose.public.yaml run --rm cosync fingerprint
+```
+
+## Run from source
+
+Needs the .NET 10 SDK.
 ```bash
 dotnet run --project Server -- add-user Alice
 ```
@@ -90,17 +158,15 @@ dotnet run --project Server -- add-user Alice
 dotnet run --project Server
 ```
 
-The server listens on `http://127.0.0.1:8080`, and users are stored in `Server/data/users.json` (token hashes only).
+The server listens on `https://*:27460`, and users are stored in `Server/data/users.json` (token hashes only).
 
-## Install the Unity package
-
-Add it to the project's `Packages/manifest.json`:
+To work on the package itself, clone the repo and point a project's `Packages/manifest.json` at it:
 
 ```json
-"com.cosync.editor": "file:C:/path/to/UnityMultiplayer/UnityPackage"
+"com.cosync.editor": "file:C:/path/to/CoSync/UnityPackage"
 ```
 
-Then open **Window ▸ CoSync**, enter the server URL and your access token, and click **Connect**. Settings are saved per project in `UserSettings/CoSync.json`, which isn't shared.
+CoSync settings are saved per project in `UserSettings/CoSync.json`, which isn't shared.
 
 ### Trying it alone on one PC
 
@@ -113,7 +179,8 @@ Then open **Window ▸ CoSync**, enter the server URL and your access token, and
 
 - Access tokens are 256-bit random values. The server stores only their SHA-256 hashes and compares them in constant time.
 - The server stamps every relayed message with the sender's identity, so clients can't impersonate each other. Messages are size-limited and rate-limited.
-- The window warns when you use plain `ws://` to a non-local host.
+- The server makes its own TLS certificate on first start, and the Unity package accepts it only if it matches the fingerprint you entered. Get the fingerprint from the host directly. The certificate's private key is in `data/tls`.
+- The server refuses to listen on plain `http://` except on the local machine, and the window warns when you use plain `ws://` to another one.
 - Tokens are kept in plain text in `UserSettings/CoSync.json` on the dev's machine. GitHub/Google sign-in replaces tokens in milestone 5.
 - File transfers (`/files/...`) need the same access token as a Bearer header. The server checks every uploaded chunk against its hash.
 - Both sides accept only relative paths under `Assets/`, `ProjectSettings/` and `Packages/`: no `..`, drive letters, backslashes or reserved Windows names. A broken or malicious peer can't write outside the project.

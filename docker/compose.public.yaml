@@ -1,0 +1,26 @@
+# CoSync server on a forwarded port, without Tailscale.
+#
+# Forward TCP 27460 on your router to this machine (TCP only; CoSync does not use UDP).
+# The server serves HTTPS with a self-signed certificate it creates in the data volume on first start.
+# Teammates trust it by pasting its fingerprint into the CoSync window:
+#
+#   docker compose -f compose.public.yaml up -d --build
+#   docker compose -f compose.public.yaml run --rm cosync fingerprint
+#   docker compose -f compose.public.yaml run --rm cosync add-user Alice
+#
+# Teammates connect to wss://<your public IP or DNS name>:27460/ws
+services:
+  cosync:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "27460:27460/tcp"
+    environment:
+      Urls: https://+:27460
+    volumes:
+      - cosync-data:/data
+    restart: unless-stopped
+
+volumes:
+  cosync-data:

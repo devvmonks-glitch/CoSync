@@ -5,6 +5,11 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+#if UNITY_6000_5_OR_NEWER
+using ObjectId = UnityEngine.EntityId;
+#else
+using ObjectId = System.Int32;
+#endif
 
 namespace CoSync.Editor
 {
@@ -18,7 +23,7 @@ namespace CoSync.Editor
     internal static class SyncIds
     {
         static readonly Dictionary<string, GameObject> byGuid = new Dictionary<string, GameObject>();
-        static readonly Dictionary<int, string> byInstance = new Dictionary<int, string>();
+        static readonly Dictionary<ObjectId, string> byInstance = new Dictionary<ObjectId, string>();
 
         public static string SceneGuid(Scene scene)
         {
@@ -32,7 +37,7 @@ namespace CoSync.Editor
         /// <summary>Id of a live object, computing and caching it if needed.</summary>
         public static string Get(GameObject go)
         {
-            int instanceId = go.GetInstanceID();
+            ObjectId instanceId = go.Id();
             if (byInstance.TryGetValue(instanceId, out var cached) && byGuid.TryGetValue(cached, out var owner) && owner == go)
                 return cached;
             var guid = Compute(go);
@@ -41,7 +46,7 @@ namespace CoSync.Editor
         }
 
         /// <summary>Id previously seen for an instance id — works after the object is destroyed.</summary>
-        public static bool TryPeek(int instanceId, out string guid) => byInstance.TryGetValue(instanceId, out guid);
+        public static bool TryPeek(ObjectId instanceId, out string guid) => byInstance.TryGetValue(instanceId, out guid);
 
         public static GameObject Find(string guid)
         {
@@ -56,14 +61,14 @@ namespace CoSync.Editor
         public static void Register(GameObject go, string guid)
         {
             byGuid[guid] = go;
-            byInstance[go.GetInstanceID()] = guid;
+            byInstance[go.Id()] = guid;
         }
 
-        public static void Forget(int instanceId)
+        public static void Forget(ObjectId instanceId)
         {
             if (!byInstance.TryGetValue(instanceId, out var guid)) return;
             byInstance.Remove(instanceId);
-            if (byGuid.TryGetValue(guid, out var go) && (go == null || go.GetInstanceID() == instanceId)) byGuid.Remove(guid);
+            if (byGuid.TryGetValue(guid, out var go) && (go == null || go.Id() == instanceId)) byGuid.Remove(guid);
         }
 
         /// <summary>Gives a freshly created object its own SyncIdentity, replacing one copied by Duplicate.</summary>
@@ -157,7 +162,7 @@ namespace CoSync.Editor
             {
                 var identity = go.GetComponent<SyncIdentity>();
                 var how = identity != null ? "identity" : IsPrefabChild(go) ? "prefab-child" : "global:" + GlobalObjectId.GetGlobalObjectIdSlow(go);
-                sb.AppendLine($"{new string(' ', depth * 2)}{go.name}\t{Get(go)}\t{how}\tinstance {go.GetInstanceID()}");
+                sb.AppendLine($"{new string(' ', depth * 2)}{go.name}\t{Get(go)}\t{how}\tinstance {go.Id()}");
                 foreach (Transform child in go.transform) Dump(child.gameObject, depth + 1);
             }
         }

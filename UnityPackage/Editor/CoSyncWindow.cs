@@ -12,6 +12,7 @@ namespace CoSync.Editor
         static readonly Color Muted = new Color(0.6f, 0.6f, 0.6f);
 
         TextField urlField;
+        TextField fingerprintField;
         TextField tokenField;
         ColorField colorField;
         Toggle autoConnectToggle;
@@ -49,6 +50,8 @@ namespace CoSync.Editor
             var connection = new Foldout { text = "Connection", value = string.IsNullOrEmpty(settings.token) };
             urlField = new TextField("Server") { value = settings.serverUrl };
             urlField.RegisterValueChangedCallback(e => { settings.serverUrl = e.newValue.Trim(); settings.Save(); Refresh(); });
+            fingerprintField = new TextField("Fingerprint") { value = settings.serverFingerprint, tooltip = "The SHA-256 fingerprint the server prints when it starts. Needed for a self-hosted (port-forwarded) server; leave empty for Tailscale." };
+            fingerprintField.RegisterValueChangedCallback(e => { settings.serverFingerprint = e.newValue.Trim(); settings.Save(); Refresh(); });
             tokenField = new TextField("Access token") { value = settings.token, isPasswordField = true };
             tokenField.RegisterValueChangedCallback(e => { settings.token = e.newValue.Trim(); settings.Save(); });
             colorField = new ColorField("Color") { value = settings.color, showAlpha = false, tooltip = "Applies on next connect. The server picks another color if someone already has this one." };
@@ -56,12 +59,13 @@ namespace CoSync.Editor
             autoConnectToggle = new Toggle("Connect on startup") { value = settings.autoConnect };
             autoConnectToggle.RegisterValueChangedCallback(e => { settings.autoConnect = e.newValue; settings.Save(); });
             connection.Add(urlField);
+            connection.Add(fingerprintField);
             connection.Add(tokenField);
             connection.Add(colorField);
             connection.Add(autoConnectToggle);
             root.Add(connection);
 
-            warningLabel = new Label("Plain ws:// to another machine is unencrypted. Use the wss:// Tailscale address.");
+            warningLabel = new Label("Plain ws:// to another machine is unencrypted. Use wss:// (your server address or the Tailscale one).");
             warningLabel.style.color = new Color(1f, 0.7f, 0.2f);
             warningLabel.style.whiteSpace = WhiteSpace.Normal;
             root.Add(warningLabel);
